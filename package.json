@@ -1,0 +1,31 @@
+{
+  "name": "movin-sixthsense-viewer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TRACIN-R1 take + 6thSense EGO take integrated viewer",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "app": "vite build && electron .",
+    "app:dev": "electron . --dev"
+  },
+  "dependencies": {
+    "fzstd": "^0.1.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.169.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.169.0",
+    "@vitejs/plugin-react": "^4.3.3",
+    "electron": "^33.2.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.5"
+  }
+}

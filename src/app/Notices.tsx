@@ -1,0 +1,77 @@
+import { FLAGS, presenceCounts } from '../core/tracin/take';
+import { Session } from './session';
+
+type Level = 'error' | 'warn' | 'info';
+interface Notice { level: Level; text: string }
+
+const span = (sec: number) => {
+  const s = Math.abs(sec);
+  if (s < 90) return `${s.toFixed(1)} s`;
+  if (s < 5400) return `${Math.round(s / 60)} min`;
+  if (s < 172800) return `${Math.round(s / 3600)} h`;
+  return `${Math.round(s / 86400)} days`;
+};
+
+/** Everything about the open takes that the person aligning them should look at before exporting. */
+export function collectNotices(session: Session): Notice[] {
+  const out: Notice[] = [];
+  const T = session.tracin, E = session.ego;
+  for (const m of session.errors) out.push({ level: 'error', text: m });
+
+  if (T) {
+    if (!T.complete) out.push({ level: 'warn', text: 'TRACIN take is unfinished (recording did not close cleanly).' });
+    const pc = presenceCounts(T.slots);
+    let noPose = 0, lost = 0;
+    for (let i = 0; i < T.slotCount; i++) { if (!T.hasPose(i)) noPose++; if (T.slots.flags[i] & FLAGS.PersonLost) lost++; }
+    if (pc.image < T.slotCount) out.push({ level: 'warn', text: `TRACIN: ${T.slotCount - pc.image} frames have no video picture.` });
+    if (noPose) out.push({ level: 'warn', text: `TRACIN: ${noPose} frames have no pose.` });
+    if (lost) out.push({ level: 'warn', text: `TRACIN: the tracker lost the person on ${lost} frames.` });
+    for (const m of [...T.warnings, ...T.check()]) out.push({ level: 'warn', text: `TRACIN: ${m}` });
+  }
+  if (E) {
+    const dropped: number | null = E.metadata?.dropped_frames ?? E.encodeGaps?.frames_dropped ?? null;
+    if (dropped) out.push({ level: 'warn', text: `EGO: the camera dropped ${dropped} frames.` });
+    if (E.metadata?.truncated) out.push({ level: 'warn', text: 'EGO take is truncated.' });
+    let holes = 0;
+    if (E.captureSeq) for (let f = 1; f < E.frameCount; f++) if (E.captureSeq[f] - E.captureSeq[f - 1] > 1) holes++;
+    if (holes) out.push({ level: 'warn', text: `EGO: the frame sequence has ${holes} gap${holes > 1 ? 's' : ''}.` });
+    for (const m of E.warnings) out.push({ level: 'warn', text: `EGO: ${m}` });
+  }
+
+  if (T && E) {
+    const tagT = T.meta?.movin_alignment, tagE = E.metadata?.movin_alignment;
+    const exportedPair = !!tagT && !!tagE && tagT.pair === tagE.pair;
+    if (exportedPair) out.push({ level: 'info', text: 'These two takes were exported together, already aligned.' });
+    else if (tagT || tagE) out.push({ level: 'warn', text: 'One of these takes is an aligned export of a different pair.' });
+
+    // wall-clock start of each recording: far apart means these are probably not the same session
+    const t0 = Date.parse(T.meta?.started_at ?? ''), e0 = Date.parse(E.metadata?.start_time ?? '');
+    if (!exportedPair && isFinite(t0) && isFinite(e0)) {
+      const d = (e0 - t0) / 1000;
+      if (Math.abs(d) > T.duration + E.duration) out.push({ level: 'error', text: `Recording times are ${span(d)} apart. These takes may not be from the same session.` });
+      else if (Math.abs(d) > 2) out.push({ level: 'info', text: `EGO recording started ${span(d)} ${d > 0 ? 'after' : 'before'} TRACIN.` });
+    }
+
+    const dLen = T.duration - E.duration;
+    if (Math.abs(dLen) > 1) out.push({ level: 'info', text: `${dLen > 0 ? 'TRACIN' : 'EGO'} is ${span(dLen)} longer than ${dLen > 0 ? 'EGO' : 'TRACIN'}.` });
+
+    const tr = session.trimRange;
+    if (!tr) out.push({ level: 'error', text: 'With this shift the takes do not overlap. Nothing can be exported.' });
+    if (session.confirmed && session.dirty) out.push({ level: 'warn', text: 'Alignment is confirmed but not exported yet.' });
+  }
+  const rank = { error: 0, warn: 1, info: 2 };
+  return out.sort((a, b) => rank[a.level] - rank[b.level]);
+}
+
+export function Notices({ session }: { session: Session }) {
+  const list = collectNotices(session);
+  const n = list.filter((x) => x.level !== 'info').length;
+  return (
+    <div className="panel notices">
+      <div className="panel-title"><b>Checks</b><span className="tools">{n > 0 && <span className="chip">{n} to check</span>}</span></div>
+      {list.length === 0 ? <div className="none">Nothing to check</div> : (
+        <ul>{list.map((x, i) => <li key={i} className={x.level}><i />{x.text}</li>)}</ul>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,231 @@
+import { ReactNode, useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { PARENTS, isLeftBone, isRightBone } from '../core/tracin/take';
+import { Session } from './session';
+
+/** point cloud points nearer to the camera than this (metres) are hidden */
+const CLIP_NEAR = 1.0;
+
+// The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
+export function Scene3D({ session, slot, showPoints, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; showPoints: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
+  const host = useRef<HTMLDivElement>(null);
+  const frustum = useRef<{ group: THREE.Group; planes: THREE.Mesh[] } | null>(null);
+  const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; render: () => void } | null>(null);
+  const take = session.tracin!;
+  const viewPose = useRef<{ pos: THREE.Vector3; look: THREE.Vector3 } | null>(null);
+  const defaulted = useRef(false);
+  const [viewMode, setViewMode] = useState<'ego' | 'free'>('ego');
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const back = useRef(2.2); // metres behind the EGO camera; the wheel changes it in EGO view
+  const modeRef = useRef<'ego' | 'free'>('ego');
+  // what the scene currently holds, so that playback only redoes what changed
+  const shown = useRef({ sweep: -1, tick: -1, points: false });
+  const eyeTex = useRef<{ canvas: HTMLCanvasElement; tex: THREE.CanvasTexture }[]>([]);
+  const resetView = () => {
+    const t = three.current, c = controlsRef.current, p = viewPose.current;
+    if (!t || !c || !p) return;
+    t.camera.position.copy(p.pos).addScaledVector(p.look, -back.current);
+    c.target.copy(p.pos).addScaledVector(p.look, 1.0);
+    c.update();
+    t.render();
+  };
+
+  useEffect(() => {
+    defaulted.current = false;
+    const el = host.current!;
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    el.appendChild(renderer.domElement);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x14161a);
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 100);
+    camera.position.set(3.5, 2.2, 5.5);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0.9, 0);
+    controls.update();
+    scene.add(new THREE.GridHelper(10, 20, 0x3b4252, 0x23272e));
+    // capture area: 5 x 5 m centred on the (new) origin
+    const area = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-2.5, 2.5], [2.5, 2.5], [2.5, -2.5], [-2.5, -2.5]].map(([x, z]) => new THREE.Vector3(x, 0.002, z))), new THREE.LineBasicMaterial({ color: 0x1f5fbf }));
+    scene.add(area);
+    const ft = take.meta?.capture?.floor_T as number[] | undefined;
+    if (ft) {
+      const sensor = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: 0x7fb0f0 }));
+      sensor.position.set(ft[3], ft[7], ft[11] + take.originShiftZ);
+      scene.add(sensor);
+      const dir = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), sensor.position, 0.8, 0x7fb0f0); // the sensor looks towards -z
+      scene.add(dir);
+    }
+    const nSeg = 53; // bones 2..54
+    const boneGeo = new THREE.BufferGeometry();
+    boneGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nSeg * 6), 3));
+    const col = new Float32Array(nSeg * 6);
+    for (let b = 2, k = 0; b < 55; b++, k++) {
+      const c = new THREE.Color(isLeftBone(b) ? 0xff9d3c : isRightBone(b) ? 0x4ade80 : 0xe6e8eb);
+      col.set([c.r, c.g, c.b, c.r, c.g, c.b], k * 6);
+    }
+    boneGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const bones = new THREE.LineSegments(boneGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
+    bones.frustumCulled = false;
+    scene.add(bones);
+    const jointGeo = new THREE.BufferGeometry();
+    jointGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(55 * 3), 3));
+    const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.025 }));
+    joints.frustumCulled = false;
+    scene.add(joints);
+    const cloudGeo = new THREE.BufferGeometry();
+    const cloudMat = new THREE.PointsMaterial({ size: 0.02, vertexColors: true });
+    // Points closer to the viewing camera than CLIP_NEAR are not drawn: up close they turn into large
+    // squares that hide the scene. Only the point cloud is clipped; skeleton and EGO picture are not.
+    cloudMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uClipNear = { value: CLIP_NEAR };
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'uniform float uClipNear;\nvoid main() {')
+        .replace('#include <project_vertex>', '#include <project_vertex>\n  if (-mvPosition.z < uClipNear) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);');
+    };
+    const cloud = new THREE.Points(cloudGeo, cloudMat);
+    cloud.frustumCulled = false;
+    scene.add(cloud);
+    // EGO camera: a frustum on the head with the EGO picture on its far plane. The mount is not
+    // calibrated, so the pose is an estimate (forehead, pitched down towards the hands).
+    // Both eyes are shown: two frusta 80 mm apart (the EYE2 Pro baseline), their pictures side by side.
+    const D = 0.45, PW = 0.42, PH = PW * (1200 / 1920), GAP = 0.012, EYE = 0.04;
+    const fr = new THREE.Group();
+    const planes: THREE.Mesh[] = [];
+    for (const side of [-1, 1]) { // -1 = left eye, +1 = right eye (camera x points right)
+      const cx = side * (PW / 2 + GAP / 2);
+      const c = [[cx - PW / 2, PH / 2], [cx + PW / 2, PH / 2], [cx + PW / 2, -PH / 2], [cx - PW / 2, -PH / 2]].map(([x, y]) => new THREE.Vector3(x, y, -D));
+      const o = new THREE.Vector3(side * EYE, 0, 0);
+      fr.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([o, c[0], o, c[1], o, c[2], o, c[3], c[0], c[1], c[1], c[2], c[2], c[3], c[3], c[0]]), new THREE.LineBasicMaterial({ color: 0xfb923c })));
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.92 }));
+      plane.position.set(cx, 0, -D);
+      fr.add(plane);
+      planes.push(plane);
+    }
+    fr.visible = false;
+    scene.add(fr);
+    frustum.current = { group: fr, planes };
+    const render = () => renderer.render(scene, camera);
+    const resize = () => {
+      const w = el.clientWidth, h = el.clientHeight;
+      if (!w || !h) return;
+      renderer.setSize(w, h, false);
+      renderer.domElement.style.width = '100%'; renderer.domElement.style.height = '100%';
+      camera.aspect = w / h; camera.updateProjectionMatrix(); render();
+    };
+    const ro = new ResizeObserver(resize);
+    ro.observe(el);
+    controls.addEventListener('change', render);
+    controlsRef.current = controls;
+    // EGO view: orbiting is off, but the wheel still zooms along the viewing direction
+    renderer.domElement.addEventListener('wheel', (e) => {
+      if (modeRef.current !== 'ego') return;
+      e.preventDefault();
+      back.current = Math.max(0.2, Math.min(12, back.current * Math.exp(e.deltaY * 0.0012)));
+      resetView();
+    }, { passive: false });
+    // The EGO pictures in the scene are small: a 480 x 300 copy is uploaded instead of the 1920 x 1200 panel canvas.
+    eyeTex.current = planes.map((plane) => {
+      const canvas = document.createElement('canvas'); canvas.width = 480; canvas.height = 300;
+      const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
+      (plane.material as THREE.MeshBasicMaterial).map = tex;
+      return { canvas, tex };
+    });
+    shown.current = { sweep: -1, tick: -1, points: false };
+    three.current = { renderer, scene, camera, bones, joints, cloud, render };
+    resize();
+    return () => { ro.disconnect(); controls.dispose(); eyeTex.current.forEach((e) => e.tex.dispose()); eyeTex.current = []; renderer.dispose(); el.removeChild(renderer.domElement); three.current = null; };
+  }, [take]);
+
+  useEffect(() => {
+    const t = three.current;
+    if (!t) return;
+    let cancelled = false;
+    const dz = take.originShiftZ; // old-origin takes are shown at the new origin
+    const has = slot >= 0 && take.hasPose(slot);
+    t.bones.visible = t.joints.visible = has; // no pose: draw nothing instead of holding the last one
+    if (has) {
+      const j = take.jointsAt(slot);
+      const bp = t.bones.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let b = 2, k = 0; b < 55; b++, k++) {
+        const p = PARENTS[b];
+        bp.setXYZ(k * 2, j[p * 3], j[p * 3 + 1], j[p * 3 + 2] + dz);
+        bp.setXYZ(k * 2 + 1, j[b * 3], j[b * 3 + 1], j[b * 3 + 2] + dz);
+      }
+      bp.needsUpdate = true;
+      const jp = t.joints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let b = 1; b < 55; b++) jp.setXYZ(b, j[b * 3], j[b * 3 + 1], j[b * 3 + 2] + dz);
+      jp.setXYZ(0, j[3], j[4], j[5] + dz);
+      jp.needsUpdate = true;
+    }
+    // estimated EGO camera pose from the head
+    const fz = frustum.current;
+    if (fz) {
+      fz.group.visible = has && !!egoCanvas && egoFrame >= 0;
+      if (has) {
+        const j = take.jointsAt(slot), R = take.headRot.subarray(slot * 9, slot * 9 + 9);
+        const V = (b: number) => new THREE.Vector3(j[b * 3], j[b * 3 + 1], j[b * 3 + 2]);
+        // body forward = where the feet point (foot -> toe, both feet); the head axis closest to it is the head's forward
+        const bodyFwd = V(50).sub(V(49)).add(V(54).sub(V(53)));
+        bodyFwd.y = 0;
+        bodyFwd.normalize();
+        let fwd = bodyFwd.clone(), best = -1;
+        for (let k = 0; k < 3; k++) for (const s of [1, -1]) {
+          const a = new THREE.Vector3(R[k * 3] * s, R[k * 3 + 1] * s, R[k * 3 + 2] * s);
+          a.y = 0;
+          if (a.lengthSq() < 1e-6) continue;
+          a.normalize();
+          const d = a.dot(bodyFwd);
+          if (d > best) { best = d; fwd = a; }
+        }
+        const head = V(8), right = fwd.clone().cross(new THREE.Vector3(0, 1, 0)).normalize();
+        const look = fwd.clone().multiplyScalar(Math.cos(0.87)).add(new THREE.Vector3(0, -Math.sin(0.87), 0)); // about 50 degrees down
+        const pos = head.clone().add(new THREE.Vector3(0, 0.1, 0)).add(fwd.clone().multiplyScalar(0.1));
+        pos.z += dz;
+        const up = right.clone().cross(look).normalize();
+        fz.group.position.copy(pos);
+        fz.group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, look.clone().negate()));
+        if (fz.group.visible && shown.current.tick !== egoTick) {
+          shown.current.tick = egoTick;
+          eyeTex.current.forEach((e, k) => { // [left, right]
+            e.canvas.getContext('2d')!.drawImage(egoCanvas![k], 0, 0, e.canvas.width, e.canvas.height);
+            e.tex.needsUpdate = true;
+          });
+        }
+        // Default viewpoint: some distance behind the viewing direction, looking along it. Set once
+        // per take (and again on double click); after that the user orbits freely.
+        viewPose.current = { pos: pos.clone(), look: look.clone() };
+        // 'ego' keeps the camera behind the viewing direction on every frame; 'free' leaves it to the user
+        if (viewMode === 'ego' || !defaulted.current) { defaulted.current = true; resetView(); }
+      }
+    }
+    const sweep = slot >= 0 ? take.slots.sweepId[slot] : -1;
+    if (!showPoints || slot < 0) { t.cloud.visible = false; shown.current.sweep = -1; }
+    t.render();
+    if (showPoints && slot >= 0 && sweep !== shown.current.sweep) take.pointsAt(slot).then((pc) => {
+      if (cancelled || !three.current) return;
+      shown.current.sweep = sweep;
+      if (!pc) { t.cloud.visible = false; t.render(); return; }
+      const pos = new Float32Array(pc.count * 3), col = new Float32Array(pc.count * 3);
+      for (let i = 0; i < pc.count; i++) {
+        pos[i * 3] = pc.xyz[i * 3]; pos[i * 3 + 1] = pc.xyz[i * 3 + 1]; pos[i * 3 + 2] = pc.xyz[i * 3 + 2] + dz;
+        const v = 0.25 + (pc.intensity[i] / 255) * 0.75;
+        if (i < pc.personCount) col.set([1.0, 0.85, 0.2], i * 3); // points of the tracked person come first
+        else col.set([0.35 * v, 0.6 * v, 0.9 * v], i * 3);
+      }
+      t.cloud.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      t.cloud.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      t.cloud.visible = true;
+      t.render();
+    });
+    return () => { cancelled = true; };
+  }, [take, slot, showPoints, egoCanvas, egoFrame, egoTick, viewMode]);
+
+  useEffect(() => { modeRef.current = viewMode; if (controlsRef.current) controlsRef.current.enabled = viewMode === 'free'; }, [viewMode, take]);
+
+  return <div className="panel scene"><div className="panel-title"><b>3D</b>
+    <span className="seg">
+      <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => setViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO</button>
+      <button className={viewMode === 'free' ? 'on' : ''} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free</button>
+    </span>{slot >= 0 && !take.hasPose(slot) ? 'no pose' : ''}<span className="tools">{tools}</span></div><div className="scene-host" ref={host} /></div>;
+}

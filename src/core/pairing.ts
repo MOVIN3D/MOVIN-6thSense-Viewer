@@ -1,0 +1,65 @@
+// Which TRACIN take belongs to which EGO take, decided from when each recording started.
+
+export interface TakeRef {
+  kind: 'tracin' | 'ego';
+  /** unique within the library */
+  id: string;
+  name: string;
+  /** recording start, ms since epoch; null when neither the folder name nor the metadata says */
+  startMs: number | null;
+}
+
+export interface PairEntry {
+  tracin: TakeRef | null;
+  ego: TakeRef | null;
+  /** EGO start minus TRACIN start, seconds; null when unknown */
+  deltaSec: number | null;
+  how: 'time' | 'only' | 'manual' | 'none';
+}
+
+/** Start time written in a take folder name: ..._YYYYMMDD_HHMMSS or ..._YYYYMMDD-HHMMSS (local time). */
+export function timeFromName(name: string): number | null {
+  const m = /(?:^|[^0-9])(\d{4})(\d{2})(\d{2})[_\-T ]?(\d{2})(\d{2})(\d{2})(?![0-9])/.exec(name);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
+  return new Date(y, mo - 1, d, h, mi, s).getTime();
+}
+
+/** Takes written by this viewer's export; they pair among themselves, never with a raw take. */
+export const isAlignedExport = (name: string) => /_aligned$/i.test(name);
+
+/**
+ * One-to-one pairing. Closest start times first, within `toleranceSec`. A pool that holds exactly one
+ * TRACIN and one EGO take is a pair whatever the clocks say. `manual` (tracin id -> ego id) wins over both.
+ * Raw takes and aligned exports are paired as two separate pools.
+ */
+export function pairTakes(takes: TakeRef[], manual: Record<string, string> = {}, toleranceSec = 60): PairEntry[] {
+  const out: PairEntry[] = [];
+  const delta = (t: TakeRef, e: TakeRef) => (t.startMs != null && e.startMs != null ? (e.startMs - t.startMs) / 1000 : null);
+  const usedT = new Set<string>(), usedE = new Set<string>();
+  const add = (t: TakeRef, e: TakeRef, how: PairEntry['how']) => { usedT.add(t.id); usedE.add(e.id); out.push({ tracin: t, ego: e, deltaSec: delta(t, e), how }); };
+
+  for (const [tid, eid] of Object.entries(manual)) {
+    const t = takes.find((x) => x.kind === 'tracin' && x.id === tid), e = takes.find((x) => x.kind === 'ego' && x.id === eid);
+    if (t && e && !usedT.has(t.id) && !usedE.has(e.id)) add(t, e, 'manual');
+  }
+  for (const aligned of [false, true]) {
+    const T = takes.filter((x) => x.kind === 'tracin' && isAlignedExport(x.name) === aligned && !usedT.has(x.id));
+    const E = takes.filter((x) => x.kind === 'ego' && isAlignedExport(x.name) === aligned && !usedE.has(x.id));
+    const cand: { t: TakeRef; e: TakeRef; d: number }[] = [];
+    for (const t of T) for (const e of E) { const d = delta(t, e); if (d != null && Math.abs(d) <= toleranceSec) cand.push({ t, e, d: Math.abs(d) }); }
+    cand.sort((a, b) => a.d - b.d);
+    for (const c of cand) if (!usedT.has(c.t.id) && !usedE.has(c.e.id)) add(c.t, c.e, 'time');
+    const restT = T.filter((x) => !usedT.has(x.id)), restE = E.filter((x) => !usedE.has(x.id));
+    if (restT.length === 1 && restE.length === 1 && T.length === 1 && E.length === 1) add(restT[0], restE[0], 'only');
+  }
+  for (const x of takes) {
+    if (x.kind === 'tracin' && !usedT.has(x.id)) out.push({ tracin: x, ego: null, deltaSec: null, how: 'none' });
+    if (x.kind === 'ego' && !usedE.has(x.id)) out.push({ tracin: null, ego: x, deltaSec: null, how: 'none' });
+  }
+  // pairs first, by recording time; then the takes left alone
+  const when = (p: PairEntry) => p.tracin?.startMs ?? p.ego?.startMs ?? Infinity;
+  const rank = (p: PairEntry) => (p.tracin && p.ego ? 0 : 1);
+  return out.sort((a, b) => rank(a) - rank(b) || when(a) - when(b) || (a.tracin ?? a.ego)!.name.localeCompare((b.tracin ?? b.ego)!.name));
+}

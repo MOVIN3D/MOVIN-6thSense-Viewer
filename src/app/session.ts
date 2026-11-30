@@ -1,0 +1,462 @@
+// Session state outside React: sources, transport, the pair link and manual alignment (PLAN 3.6).
+import { AlignmentRecord, Anchor, PairLink, Pick, Solution, TimeBases, describeOffset, invertedAnchors, parseRecord, solve } from '../core/align/align';
+import { EgoTake } from '../core/ego/take';
+import { AlignmentTag, exportEgo, exportTracin } from '../core/export/exportPair';
+import { DirSink } from '../core/export/write';
+import { FolderFiles, fileSource } from '../core/io';
+import { FrameDecoder, TRACIN_COLOR } from '../core/media/decoder';
+import { VideoIndex, indexMp4 } from '../core/media/mp4';
+import { TracinTake } from '../core/tracin/take';
+
+export const PT = 1 / 60;
+export type Mode = 'linked' | 'split';
+export type Focus = 'T' | 'E';
+
+export interface View {
+  /** TRACIN slot shown, -1 = outside the take */
+  slot: number;
+  /** TRACIN video sample for that slot, -1 = the slot has no video frame */
+  sample: number;
+  /** EGO frame shown, -1 = outside the take */
+  egoFrame: number;
+}
+
+interface Snapshot { link: PairLink; anchors: Anchor[]; confirmed: boolean; method: AlignmentRecord['method'] }
+
+export class Session {
+  tracin: TracinTake | null = null;
+  tracinVideo: VideoIndex | null = null;
+  tracinDecoder: FrameDecoder | null = null;
+  ego: EgoTake | null = null;
+  egoDecoder: FrameDecoder | null = null;
+
+  link: PairLink = { scale: 1, offsetSec: 0 };
+  anchors: Anchor[] = [];
+  confirmed = false;
+  method: AlignmentRecord['method'] = 'none';
+  dirty = false;
+
+  /** session time: TRACIN take seconds when a TRACIN take is open, otherwise EGO take seconds */
+  t = 0;
+  playing = false;
+  rate = 1;
+  mode: Mode = 'linked';
+  focus: Focus = 'E';
+  /** independent positions used in split mode */
+  splitSlot = 0;
+  splitEgo = 0;
+
+  status = '';
+  errors: string[] = [];
+  private listeners = new Set<() => void>();
+  private undoStack: Snapshot[] = [];
+  private redoStack: Snapshot[] = [];
+  private raf = 0;
+  private lastTick = 0;
+
+  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
+  version = 0;
+  getVersion = () => this.version;
+  private emit() { this.version++; for (const l of this.listeners) l(); }
+  private setStatus(s: string) { this.status = s; this.emit(); }
+
+  // ---- opening ----
+
+  async openTracin(name: string, files: FolderFiles) {
+    this.closeTracin();
+    const need = (n: string) => { const f = files.get(n); return f ? fileSource(f) : undefined; };
+    const slots = need('slots.idx'), chunks = need('chunks.idx');
+    if (!slots || !chunks) throw new Error('A TRACIN take needs slots.idx and chunks.idx.');
+    const take = new TracinTake({ takeJson: need('take.json'), takeStartJson: need('take.start.json'), slots, chunks, motion: need('motion.bin.zst'), points: need('points.bin.zst'), overlay: need('overlay.bin.zst') }, name);
+    this.setStatus(`TRACIN ${name}: reading motion`);
+    await take.open((f) => this.setStatus(`TRACIN ${name}: motion ${(f * 100).toFixed(0)}%`));
+    this.tracin = take;
+    this.tracinFiles = files;
+    const video = files.get('video.mp4');
+    if (video && video.size > 0) {
+      this.setStatus(`TRACIN ${name}: indexing video`);
+      try {
+        this.tracinVideo = await indexMp4(fileSource(video));
+        if (await FrameDecoder.supported(this.tracinVideo))
+          this.tracinDecoder = new FrameDecoder([{ src: fileSource(video), index: this.tracinVideo, first: 0 }], TRACIN_COLOR);
+        else this.errors.push(`This PC cannot decode the TRACIN video codec (${this.tracinVideo.codec}).`);
+      } catch (e) { this.errors.push(`TRACIN video.mp4: ${(e as Error).message}`); }
+    }
+    this.afterOpen();
+  }
+
+  async openEgo(name: string, files: FolderFiles) {
+    this.closeEgo();
+    const take = new EgoTake(name, files);
+    this.setStatus(`EGO ${name}: indexing segments`);
+    await take.open((f) => this.setStatus(`EGO ${name}: segment ${(f * 100).toFixed(0)}%`));
+    this.ego = take;
+    this.egoFiles = files;
+    // metadata.json says the segments are coded full range; the hardware decoder reports limited range
+    // unless told otherwise, which washes the picture out. Only the range is overridden.
+    const full = take.metadata?.live_encode?.range?.coded === 'full';
+    const cs: VideoColorSpaceInit | undefined = full ? { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: true } : undefined;
+    if (await FrameDecoder.supported(take.segments[0].index)) this.egoDecoder = new FrameDecoder(take.segments, cs);
+    else this.errors.push(`This PC cannot decode the EGO video codec (${take.segments[0].index.codec}).`);
+    this.afterOpen();
+  }
+
+  private afterOpen() {
+    this.link = { scale: 1, offsetSec: 0 };
+    this.anchors = [];
+    this.confirmed = false;
+    this.method = 'none';
+    this.undoStack = []; this.redoStack = [];
+    this.dirty = false;
+    this.t = 0; this.splitSlot = 0; this.splitEgo = 0; this.mode = 'linked';
+    this.focus = this.ego ? 'E' : 'T';
+    // Two takes exported together by this viewer carry the same tag: they are already aligned.
+    const a = this.tracin?.meta?.movin_alignment, b = this.ego?.metadata?.movin_alignment;
+    if (a && b && a.pair === b.pair) {
+      this.link = { scale: 1, offsetSec: a.offsetSec };
+      this.method = 'manual';
+      this.confirmed = true;
+      this.trim = !!this.trimRange;
+    }
+    this.setStatus('');
+  }
+  tracinFiles: FolderFiles | null = null;
+  egoFiles: FolderFiles | null = null;
+  /** The decoded EGO frame of a take frame (exported takes can hold samples that are not take frames). */
+  egoFrameImage(frame: number) { return this.egoDecoder!.get(this.ego!.sampleOf(frame)); }
+
+  /**
+   * Write both takes, cut to their common part, into `out`: one folder per take, same formats as the
+   * originals, video copied without re-encoding. Opening the two folders again gives an aligned pair.
+   */
+  async exportAligned(out: DirSink, onProgress: (m: string) => void): Promise<string[]> {
+    const tr = this.trimRange;
+    if (!this.hasPair || !tr) throw new Error('The takes do not overlap.');
+    const T = this.tracin!, E = this.ego!;
+    const tName = `${T.name}_aligned`, eName = `${E.name}_aligned`;
+    // offset between the exported takes: both start at their first kept frame
+    const offsetSec = this.link.offsetSec + this.link.scale * E.time[tr.ego[0]] - tr.slot[0] * PT;
+    const tag = (partner: string): AlignmentTag => ({ schema: 'movin.alignment/1', pair: `${T.name}|${E.name}|${tr.slot[0]}|${tr.ego[0]}`, partner, offsetSec: +offsetSec.toFixed(6),
+      source: { tracin: T.name, ego: E.name, tracinSlots: tr.slot, egoFrames: tr.ego }, exportedAt: new Date().toISOString() });
+    const vf = this.tracinFiles?.get('video.mp4');
+    const video = vf && this.tracinVideo ? { src: fileSource(vf), index: this.tracinVideo } : null;
+    await exportTracin(T, video, tr.slot, tag(eName), await out.dir(tName), (f) => onProgress(`TRACIN ${(f * 100).toFixed(0)}%`));
+    await exportEgo(E, this.egoFiles!, tr.ego, tag(tName), await out.dir(eName), (f) => onProgress(`EGO ${(f * 100).toFixed(0)}%`));
+    this.dirty = false;
+    return [tName, eName];
+  }
+  /** Close one side (used when the selected entry has no take of that kind). */
+  drop(kind: 'tracin' | 'ego') { if (kind === 'tracin') { this.closeTracin(); this.tracinFiles = null; } else { this.closeEgo(); this.egoFiles = null; } this.afterOpen(); }
+  closeTracin() { this.pause(); this.tracinDecoder?.close(); this.tracinDecoder = null; this.tracinVideo = null; this.tracin = null; }
+  closeEgo() { this.pause(); this.egoDecoder?.close(); this.egoDecoder = null; this.ego = null; }
+
+  // ---- time ----
+
+  get hasPair() { return !!this.tracin && !!this.ego; }
+  get tb(): TimeBases {
+    const ego = this.ego!;
+    return { periodT: PT, egoTime: (f) => ego.time[Math.max(0, Math.min(ego.frameCount - 1, f))], egoGapBefore: (f) => ego.gapBefore(f) };
+  }
+  /** session time -> EGO take time */
+  egoTimeAt(t: number) { return this.tracin ? (t - this.link.offsetSec) / this.link.scale : t; }
+  /** EGO take time -> session time */
+  sessionTimeOfEgo(tE: number) { return this.tracin ? this.link.scale * tE + this.link.offsetSec : tE; }
+  /** When on, the session is cut to the part both takes cover, so both have the same length. */
+  trim = false;
+  setTrim(v: boolean) { this.trim = v && !!this.trimRange; if (this.trim) this.seek(this.t); else this.emit(); }
+  /**
+   * The common part on the TRACIN slot grid: first and last slot that have an EGO frame, and the EGO
+   * frames nearest to them. Both sides then cover the same time span.
+   */
+  get trimRange(): { slot: [number, number]; ego: [number, number]; t: [number, number] } | null {
+    const ov = this.overlap;
+    if (!ov) return null;
+    let s0 = Math.ceil(ov[0] / PT - 1e-9), s1 = Math.min(this.tracin!.slotCount - 1, Math.floor(ov[1] / PT + 1e-9));
+    while (s0 <= s1 && this.ego!.nearestFrame(this.egoTimeAt(s0 * PT)) < 0) s0++;
+    while (s1 >= s0 && this.ego!.nearestFrame(this.egoTimeAt(s1 * PT)) < 0) s1--;
+    if (s1 <= s0) return null;
+    return { slot: [s0, s1], ego: [this.ego!.nearestFrame(this.egoTimeAt(s0 * PT)), this.ego!.nearestFrame(this.egoTimeAt(s1 * PT))], t: [s0 * PT, s1 * PT] };
+  }
+  /** [start, end] of the session in session time (the common part when trimmed) */
+  get range(): [number, number] {
+    const tr = this.trim ? this.trimRange : null;
+    if (tr) return tr.t;
+    // TRACIN is the reference: its take is the time axis and never moves. Shifting only slides EGO along it;
+    // whatever EGO has outside the TRACIN take is not shown (it is trimmed away on export anyway).
+    if (this.tracin) return [0, this.tracin.duration];
+    return this.ego ? [0, this.ego.duration] : [0, 1];
+  }
+  /** overlap of the two takes in session time, or null */
+  get overlap(): [number, number] | null {
+    if (!this.hasPair) return null;
+    const a = Math.max(0, this.sessionTimeOfEgo(0)), b = Math.min(this.tracin!.duration, this.sessionTimeOfEgo(this.ego!.duration));
+    return b > a ? [a, b] : null;
+  }
+
+  /**
+   * What is on screen. Paused and stepping use the nearest frame; playback uses the latest frame at or
+   * before t so that it never shows the future (PLAN 5.4).
+   */
+  get view(): View {
+    let slot = -1, egoFrame = -1;
+    if (this.mode === 'split') { slot = this.tracin ? this.splitSlot : -1; egoFrame = this.ego ? this.splitEgo : -1; }
+    else {
+      if (this.tracin) {
+        const i = this.playing ? Math.floor(this.t / PT + 1e-6) : Math.floor(this.t / PT + 0.5 + 1e-9);
+        slot = i >= 0 && i < this.tracin.slotCount ? i : -1;
+      }
+      if (this.ego) { const tE = this.egoTimeAt(this.t); egoFrame = this.playing ? this.ego.latestFrame(tE) : this.ego.nearestFrame(tE); }
+    }
+    const sample = slot >= 0 && this.tracin && this.tracinVideo ? this.tracin.videoSampleOf(slot, this.tracinVideo.count) : -1;
+    return { slot, sample, egoFrame };
+  }
+
+  seek(t: number) {
+    const [a, b] = this.range;
+    t = Math.max(a, Math.min(b, t));
+    // the paused playhead sits on the finest grid of the session: the TRACIN slot grid
+    this.t = this.tracin && !this.playing ? Math.round(t / PT) * PT : t;
+    this.emit();
+  }
+  /** Step by n units: TRACIN slots in linked mode, frames of the focused source in split mode. */
+  step(n: number) {
+    this.pause();
+    if (this.mode === 'split') {
+      if (this.focus === 'T' && this.tracin) this.splitSlot = Math.max(0, Math.min(this.tracin.slotCount - 1, this.splitSlot + n));
+      else if (this.ego) this.splitEgo = Math.max(0, Math.min(this.ego.frameCount - 1, this.splitEgo + n));
+      this.emit();
+    } else if (this.tracin) this.seek(this.t + n * PT);
+    else if (this.ego) { const f = Math.max(0, Math.min(this.ego.frameCount - 1, this.ego.nearestFrame(this.t) + n)); this.t = this.ego.time[f]; this.emit(); }
+  }
+  /** Move the focused source by seconds (split mode), or the session (linked mode). */
+  jump(sec: number) {
+    if (this.mode === 'split') {
+      if (this.focus === 'T') this.step(Math.round(sec / PT));
+      else if (this.ego) this.step(Math.round(sec / this.ego.period));
+    } else this.seek(this.t + sec);
+  }
+
+  play() {
+    if (this.playing || this.mode === 'split') return;
+    const [, end] = this.range;
+    if (this.t >= end - PT) this.t = this.range[0];
+    this.playing = true;
+    this.lastTick = performance.now();
+    const tick = (now: number) => {
+      if (!this.playing) return;
+      this.t += ((now - this.lastTick) / 1000) * this.rate;
+      this.lastTick = now;
+      if (this.t >= this.range[1]) { this.t = this.range[1]; this.pause(); return; }
+      this.emit();
+      this.raf = requestAnimationFrame(tick);
+    };
+    this.raf = requestAnimationFrame(tick);
+    this.emit();
+  }
+  pause() {
+    if (!this.playing) return;
+    this.playing = false;
+    cancelAnimationFrame(this.raf);
+    if (this.tracin) this.t = Math.round(this.t / PT) * PT;
+    this.emit();
+  }
+  toggle() { this.playing ? this.pause() : this.play(); }
+
+  // ---- alignment ----
+
+  private snapshot(): Snapshot { return { link: { ...this.link }, anchors: this.anchors.map((a) => ({ ...a })), confirmed: this.confirmed, method: this.method }; }
+  private commit(before: Snapshot) { this.undoStack.push(before); if (this.undoStack.length > 200) this.undoStack.shift(); this.redoStack = []; this.dirty = true; }
+  private restore(s: Snapshot) { this.link = s.link; this.anchors = s.anchors; this.confirmed = s.confirmed; this.method = s.method; this.dirty = true; this.trim = s.confirmed && !!this.trimRange; this.emit(); }
+  get canUndo() { return this.undoStack.length > 0; }
+  undo() { const s = this.undoStack.pop(); if (s) { this.redoStack.push(this.snapshot()); this.restore(s); } }
+  redo() { const s = this.redoStack.pop(); if (s) { this.undoStack.push(this.snapshot()); this.restore(s); } }
+
+  /** Positive delta delays the EGO content (it appears later on the session timeline). */
+  nudge(deltaSec: number) {
+    if (!this.hasPair || this.confirmed) return; // a confirmed alignment is locked until "Edit alignment"
+    const before = this.snapshot();
+    this.link = { ...this.link, offsetSec: this.link.offsetSec + deltaSec };
+    this.method = 'manual';
+    this.confirmed = false; // any change drops the confirmation
+    this.trim = false;
+    this.commit(before);
+    this.emit();
+  }
+  nudgeSlots(n: number) { this.nudge(n * PT); }
+  nudgeEgoFrames(n: number) { if (this.ego) this.nudge(n * this.link.scale * this.ego.gapBefore(Math.max(1, this.view.egoFrame))); }
+  setOffset(sec: number) { this.nudge(sec - this.link.offsetSec); }
+  /**
+   * Step only the EGO picture by n frames while the TRACIN picture stays. This is the whole manual
+   * alignment: bring both pictures to the same instant and the offset follows from the two frames on
+   * screen (the EGO frame is put exactly on the playhead).
+   */
+  stepEgoOnly(n: number) {
+    if (!this.hasPair) return;
+    this.pause();
+    const E = this.ego!, cur = this.view.egoFrame, target = cur + n;
+    if (cur >= 0 && target >= 0 && target < E.frameCount) this.setOffset(this.t - this.link.scale * E.time[target]);
+    // past either end of the EGO take the shift simply continues in whole frames, so EGO can also be
+    // placed later than the playhead (the usual case: EGO starts recording after TRACIN)
+    else this.nudge(-n * this.link.scale * E.period);
+  }
+
+  enterSplit() {
+    if (!this.hasPair || this.mode === 'split') return;
+    this.pause();
+    const v = this.view;
+    this.splitSlot = v.slot >= 0 ? v.slot : Math.max(0, Math.min(this.tracin!.slotCount - 1, Math.round(this.t / PT)));
+    this.splitEgo = v.egoFrame >= 0 ? v.egoFrame : this.egoTimeAt(this.t) < 0 ? 0 : this.ego!.frameCount - 1;
+    this.mode = 'split';
+    this.emit();
+  }
+  /** Leave split mode without changing the offset; the session follows the TRACIN position. */
+  leaveSplit() {
+    if (this.mode !== 'split') return;
+    this.mode = 'linked';
+    this.t = this.splitSlot * PT;
+    this.emit();
+  }
+  setFocus(f: Focus) { this.focus = f; this.emit(); }
+
+  private canAnchor(): string | null {
+    const v = this.view;
+    if (v.slot < 0 || v.egoFrame < 0) return 'Both sources must show a frame inside their take.';
+    if (this.tracinVideo && v.sample < 0 && !this.tracin!.hasPose(v.slot)) return 'This frame has neither a video frame nor a pose.';
+    return null;
+  }
+  private makeAnchor(pick: Pick, grade: Anchor['grade']): Anchor {
+    const v = this.view, w = this.ego!.where(v.egoFrame);
+    return { id: `a${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, slot: v.slot, slotSeq: this.tracin!.slots.firstSlotSeq + v.slot,
+      egoFrame: v.egoFrame, egoFile: w?.file, egoSample: w?.sample, pick, grade, enabled: true };
+  }
+  /**
+   * "Align here" (split mode): the two frames on screen become the same instant. This is a coarse
+   * placement: it sets the offset and replaces earlier coarse anchors.
+   */
+  alignHere(): string | null {
+    if (!this.hasPair) return 'No pair is open.';
+    const why = this.canAnchor();
+    if (why) return why;
+    const before = this.snapshot();
+    const a = this.makeAnchor('instant', 'coarse');
+    this.anchors = [...this.anchors.filter((x) => x.grade !== 'coarse'), a];
+    this.applySolution(true, a);
+    this.mode = 'linked';
+    this.t = a.slot * PT;
+    this.commit(before);
+    this.emit();
+    return null;
+  }
+  /** Add a fine anchor from the two frames on screen (works in both modes). */
+  addAnchor(pick: Pick): string | null {
+    if (!this.hasPair) return 'No pair is open.';
+    if (this.playing) return 'Anchors can only be set while paused.';
+    const why = this.canAnchor();
+    if (why) return why;
+    const before = this.snapshot();
+    const a = this.makeAnchor(pick, 'fine');
+    this.anchors = [...this.anchors, a];
+    const bad = invertedAnchors(this.anchors);
+    if (bad.includes(a.id)) { a.enabled = false; }
+    this.applySolution(false, a);
+    if (this.mode === 'split') { this.mode = 'linked'; this.t = a.slot * PT; }
+    this.commit(before);
+    this.emit();
+    return bad.includes(a.id) ? 'Disabled: its order is inverted against another anchor.' : null;
+  }
+  toggleAnchor(id: string) { const before = this.snapshot(); this.anchors = this.anchors.map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a)); this.applySolution(false); this.commit(before); this.emit(); }
+  removeAnchor(id: string) { const before = this.snapshot(); this.anchors = this.anchors.filter((a) => a.id !== id); this.applySolution(false); this.commit(before); this.emit(); }
+  setAnchorPick(id: string, pick: Pick) { const before = this.snapshot(); this.anchors = this.anchors.map((a) => (a.id === id ? { ...a, pick } : a)); this.applySolution(false); this.commit(before); this.emit(); }
+  /** Show the two stored frames of an anchor directly, without going through the transport. */
+  gotoAnchor(id: string) {
+    const a = this.anchors.find((x) => x.id === id);
+    if (!a) return;
+    this.pause();
+    this.mode = 'linked';
+    this.t = a.slot * PT;
+    this.emit();
+  }
+  get solution(): Solution | null { return this.hasPair ? solve(this.anchors, this.tb, this.link.scale) : null; }
+  /** Recompute the offset from the anchors. Fine tuning laid on top of the anchors is discarded. */
+  private applySolution(_coarse: boolean, _latest?: Anchor) {
+    const s = this.solution;
+    if (s) { this.link = { ...this.link, offsetSec: s.offsetSec }; this.method = 'manual'; }
+    this.confirmed = false;
+    this.trim = false;
+  }
+
+  /** Candidate: both takes start at the same instant. */
+  useStartAligned() { const before = this.snapshot(); this.link = { scale: 1, offsetSec: 0 }; this.method = 'start'; this.confirmed = false; this.trim = false; this.commit(before); this.emit(); }
+  /** Candidate from the clocks: EGO camera clock (frame_map.csv) vs the TRACIN recording device clock. */
+  clockCandidate(): { offsetSec: number; note: string } | null {
+    const T = this.tracin, E = this.ego;
+    if (!T || !E || !E.hostEpochUs) return null;
+    const cs = E.clockSource();
+    if (cs !== 'client' && cs !== 'ntp') return null;
+    const startWall = T.meta?.start_wall_ms;
+    if (typeof startWall !== 'number') return null;
+    // slot 0 on the recording device clock: start_wall_ms + rxMs - (i/60); the minimum over slots removes most of the delivery delay
+    let best = Infinity;
+    for (let i = 0; i < T.slotCount; i++) if (T.slots.presence[i]) best = Math.min(best, startWall + T.slots.rxMs[i] - i * PT * 1000);
+    if (!Number.isFinite(best)) return null;
+    const offsetSec = (E.hostEpochUs / 1000 - best) / 1000;
+    // takes recorded at different times do not overlap on the clock: there is no candidate then
+    if (offsetSec >= T.duration || offsetSec + E.duration <= 0) return null;
+    return { offsetSec, note: `EGO clock source ${cs}; latency bias is not corrected.` };
+  }
+  useClockCandidate() { const c = this.clockCandidate(); if (!c) return; const before = this.snapshot(); this.link = { scale: 1, offsetSec: c.offsetSec }; this.method = 'none'; this.confirmed = false; this.trim = false; this.commit(before); this.emit(); }
+  /** Confirming the alignment also cuts the session to the common part; any later change undoes both. */
+  confirm(v: boolean) { const before = this.snapshot(); this.confirmed = v; this.commit(before); this.setTrim(v); this.emit(); }
+
+  get sentence(): string { return this.hasPair ? describeOffset(this.link, PT, this.ego!.period) : ''; }
+
+  // ---- record ----
+
+  toRecord(): AlignmentRecord {
+    return {
+      schema: 'mssv.alignment/1',
+      tracin: { name: this.tracin!.name, firstSlotSeq: this.tracin!.slots.firstSlotSeq, slotCount: this.tracin!.slotCount },
+      ego: { name: this.ego!.name, frameCount: this.ego!.frameCount, timeBasis: this.ego!.timeBasis, periodSec: +this.ego!.period.toFixed(9) },
+      scale: this.link.scale, offsetSec: +this.link.offsetSec.toFixed(6), method: this.method, confirmed: this.confirmed, anchors: this.anchors,
+      common: (() => { const tr = this.trimRange; return tr ? { slot: tr.slot, slotSeq: [this.tracin!.slots.firstSlotSeq + tr.slot[0], this.tracin!.slots.firstSlotSeq + tr.slot[1]], egoFrame: tr.ego, durationSec: +(tr.t[1] - tr.t[0] + PT).toFixed(6) } : null; })(),
+      savedAt: new Date().toISOString(), app: 'movin-sixthsense-viewer 0.1.0',
+    };
+  }
+  /** Returns warnings about a record that does not match the open takes. */
+  loadRecord(text: string): string[] {
+    const r = parseRecord(text);
+    const warn: string[] = [];
+    if (this.tracin && (r.tracin.firstSlotSeq !== this.tracin.slots.firstSlotSeq || r.tracin.slotCount !== this.tracin.slotCount)) warn.push('The record belongs to a different TRACIN take.');
+    if (this.ego && r.ego.frameCount !== this.ego.frameCount) warn.push('The record belongs to a different EGO take.');
+    if (this.ego && r.ego.timeBasis !== this.ego.timeBasis) warn.push(`EGO time basis differs (${r.ego.timeBasis} → ${this.ego.timeBasis}); re-solved from anchors when there are any.`);
+    const before = this.snapshot();
+    this.link = { scale: r.scale, offsetSec: r.offsetSec };
+    this.anchors = r.anchors; this.method = r.method; this.confirmed = r.confirmed && warn.length === 0;
+    if (warn.length && this.solution) this.link = { ...this.link, offsetSec: this.solution.offsetSec }; // re-solve from the frame identifiers
+    this.commit(before);
+    this.dirty = false;
+    this.setTrim(this.confirmed);
+    this.emit();
+    return warn;
+  }
+
+  /**
+   * Mapping table: for every TRACIN slot the nearest EGO frame and dt = EGO - TRACIN (ms).
+   * When trimmed, only the common part is written, so every row has data on both sides.
+   */
+  mappingCsv(): string {
+    const T = this.tracin!, E = this.ego!;
+    const rows = ['slot,slot_seq,tracin_video_sample,ego_frame,ego_file,ego_sample,ego_capture_seq,dt_ms,status'];
+    const samples = this.tracinVideo?.count ?? 0;
+    const tr = this.trim ? this.trimRange : null;
+    for (let i = tr ? tr.slot[0] : 0; i <= (tr ? tr.slot[1] : T.slotCount - 1); i++) {
+      const f = E.nearestFrame(this.egoTimeAt(i * PT));
+      const vs = T.videoSampleOf(i, samples);
+      if (f < 0) { rows.push(`${i},${T.slots.firstSlotSeq + i},${vs < 0 ? '' : vs},,,,,,out_of_range`); continue; }
+      const w = E.where(f)!;
+      const dt = (this.sessionTimeOfEgo(E.time[f]) - i * PT) * 1000;
+      rows.push(`${i},${T.slots.firstSlotSeq + i},${vs < 0 ? '' : vs},${f},${w.file},${w.sample},${E.captureSeq ? E.captureSeq[f] : ''},${dt.toFixed(3)},ok`);
+    }
+    return rows.join('\n') + '\n';
+  }
+}

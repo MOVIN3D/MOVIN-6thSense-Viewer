@@ -68,8 +68,8 @@ export function Notices({ session }: { session: Session }) {
   const n = list.filter((x) => x.level !== 'info').length;
   return (
     <div className="panel notices">
-      <div className="panel-title"><b>Checks</b><span className="tools">{n > 0 && <span className="chip">{n} to check</span>}</span></div>
-      {list.length === 0 ? <div className="none">Nothing to check</div> : (
+      <div className="panel-title"><b>Alerts</b><span className="tools">{n > 0 && <span className="chip">{n}</span>}</span></div>
+      {list.length === 0 ? <div className="none">No alerts</div> : (
         <ul>{list.map((x, i) => <li key={i} className={x.level}><i />{x.text}</li>)}</ul>
       )}
     </div>

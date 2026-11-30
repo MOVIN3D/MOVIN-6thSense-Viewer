@@ -61,12 +61,13 @@ export function AlignPanel({ session, notify }: { session: Session; notify: (m: 
         </div>
         <HoldButton disabled={locked} onStep={() => session.stepEgoOnly(-1)} title="EGO starts one frame later — hold to repeat  ( ] )">▶</HoldButton>
       </div>
-      <div className="shortcut">Shortcut <kbd>[</kbd><kbd>]</kbd><span>Shift ×10</span></div>
-      <div className="plain">{plain}</div>
-      <div className="minor">
-        <button className="link" disabled={locked || !session.canUndo} onClick={() => session.undo()} title="Ctrl+Z">Undo</button>
-        <button className="link" disabled={locked || off === 0} onClick={() => session.setOffset(0)}>Reset</button>
-      </div>
+      {/* one line: what the number means in time, or what confirming did */}
+      <div className={`plain ${locked ? 'done' : ''}`}>{locked ? `${plain} · trimmed to ${tr ? (tr.t[1] - tr.t[0] + PT).toFixed(1) : '–'} s` : plain}</div>
+      {!locked && <div className="minor">
+        <button className="link" disabled={!session.canUndo} onClick={() => session.undo()} title="Ctrl+Z">Undo</button>
+        <button className="link" disabled={off === 0} onClick={() => session.setOffset(0)}>Reset</button>
+        <span className="shortcut">Shortcut <kbd>[</kbd><kbd>]</kbd><span>Shift ×10</span></span>
+      </div>}
 
       {/* 2. confirm, 3. export */}
       {!locked ? (
@@ -74,11 +75,10 @@ export function AlignPanel({ session, notify }: { session: Session; notify: (m: 
           {tr ? `Confirm & trim to ${(tr.t[1] - tr.t[0] + PT).toFixed(1)} s` : 'The takes do not overlap'}
         </button>
       ) : (
-        <>
-          <div className="plain done">Trimmed to {tr ? (tr.t[1] - tr.t[0] + PT).toFixed(1) : '–'} s · both takes now have the same length</div>
-          <button className="primary wide" onClick={exportPair} title="Writes both takes, trimmed, as two take folders in the same formats. Video is copied without re-encoding">{session.dirty ? 'Export…' : 'Export again…'}</button>
-          <button className="wide" onClick={() => session.confirm(false)}>Edit alignment</button>
-        </>
+        <div className="actions">
+          <button className="primary" onClick={exportPair} title="Writes both takes, trimmed, as two take folders in the same formats. Video is copied without re-encoding">{session.dirty ? 'Export…' : 'Export again…'}</button>
+          <button onClick={() => session.confirm(false)} title="Unlock to shift EGO again">Edit</button>
+        </div>
       )}
     </div>
   );

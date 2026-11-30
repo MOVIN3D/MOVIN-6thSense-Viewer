@@ -1,5 +1,5 @@
 // Electron shell. The viewer itself is a plain web app (src/), so this file only opens a window.
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, dialog } = require('electron');
 const path = require('path');
 
 function createWindow() {
@@ -12,6 +12,15 @@ function createWindow() {
   });
   win.setAspectRatio(16 / 9); // the app is laid out for 16:9
   win.setMenuBarVisibility(false); // Alt must not steal focus from the alignment shortcuts
+  // The page asks to stay open while an alignment is confirmed but not exported. Electron shows no
+  // prompt for that on its own (the window just refuses to close), so ask here.
+  win.webContents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question', buttons: ['Close anyway', 'Cancel'], defaultId: 1, cancelId: 1,
+      message: 'This alignment has not been exported yet.', detail: 'Closing now discards it.',
+    });
+    if (choice === 0) event.preventDefault(); // preventDefault here lets the window close
+  });
   if (process.argv.includes('--dev')) win.loadURL('http://localhost:5173');
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 }

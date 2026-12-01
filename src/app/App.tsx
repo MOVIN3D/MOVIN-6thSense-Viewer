@@ -11,6 +11,9 @@ import { Timeline } from './Timeline';
 import { EgoStereo, TracinVideo } from './VideoPanels';
 import { PT, Session } from './session';
 
+/** The hand panel can be left out of a build: VITE_HANDS=0 npm run dist */
+const HANDS = import.meta.env.VITE_HANDS !== '0';
+
 interface Found extends TakeRef { files: FolderFiles }
 
 /** Start of a recording: the folder name when it carries one, otherwise what the take's own metadata says. */
@@ -299,7 +302,7 @@ export function App() {
                   <tr><th>Missing</th><td className={egoMissing ? 'warn' : ''}>frame {egoMissing ?? '–'}{E.metadata?.truncated ? ' · truncated' : ''}</td></tr>
                 </tbody></table>
               </div>}
-              {E && <HandsPanel session={session} flip={rotate} show={showHands} onShow={setShowHands} takeFingers={takeFingers} onTakeFingers={setTakeFingers} notify={notify} />}
+              {E && HANDS && <HandsPanel session={session} flip={rotate} show={showHands} onShow={setShowHands} takeFingers={takeFingers} onTakeFingers={setTakeFingers} notify={notify} />}
               <Notices session={session} />
               <AlignPanel session={session} notify={notify} />
             </div>

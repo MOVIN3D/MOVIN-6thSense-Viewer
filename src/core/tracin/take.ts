@@ -344,13 +344,32 @@ export interface Projector {
   project(x: number, y: number, z: number, out: Float32Array | number[], o: number): boolean;
 }
 
+/** True when the take's video (and overlay) is stored undistorted: a plain pinhole picture (format_version 2). */
+export const videoIsUndistorted = (meta: any): boolean => meta?.video?.pixel_space === 'undistorted' && !!meta?.calibration?.undistorted?.intrinsic;
+
 export function makeProjector(meta: any): Projector | null {
   const floorT: number[] | null = meta?.capture?.floor_T ?? null;
   const cal = meta?.calibration;
   const Tcl: number[] | undefined = cal?.extrinsic?.T_cam_lidar;
   const K = cal?.camera?.intrinsic, D = cal?.camera?.distortion;
-  if (!floorT || !Tcl || !K || !D) return null; // never substitute identity for a missing floor_T
+  if (!floorT || !Tcl) return null; // never substitute identity for a missing floor_T
   const M = mat4Mul(Tcl, rigidInverse(floorT));
+  if (videoIsUndistorted(meta)) {
+    // the picture was undistorted before it was encoded: its own pinhole intrinsics, no lens model
+    const u = cal.undistorted.intrinsic;
+    return {
+      project(x, y, z, out, o) {
+        const X = M[0] * x + M[1] * y + M[2] * z + M[3];
+        const Y = M[4] * x + M[5] * y + M[6] * z + M[7];
+        const Z = M[8] * x + M[9] * y + M[10] * z + M[11];
+        if (Z <= 1e-6) return false;
+        out[o] = (u.fx * X) / Z + u.cx;
+        out[o + 1] = (u.fy * Y) / Z + u.cy;
+        return true;
+      },
+    };
+  }
+  if (!K || !D) return null;
   const { fx, fy, cx, cy } = K;
   const { k1 = 0, k2 = 0, p1 = 0, p2 = 0, k3 = 0, k4 = 0, k5 = 0, k6 = 0 } = D;
   return {
@@ -422,7 +441,7 @@ export class TracinTake {
       this.complete = false;
       this.warnings.push('take.json and take.start.json are both missing; calibration and floor_T are unknown.');
     }
-    if (this.meta?.format_version > 1) this.warnings.push(`format_version ${this.meta.format_version} > 1: unknown fields are ignored.`);
+    if (this.meta?.format_version > 2) this.warnings.push(`format_version ${this.meta.format_version} > 2: unknown fields are ignored.`);
     this.slots = parseSlots(await readAll(this.files.slots));
     if (this.slots.partialTailBytes) this.warnings.push(`Dropped a ${this.slots.partialTailBytes} B partial tail of slots.idx.`);
     this.chunks = parseChunks(await readAll(this.files.chunks));
@@ -519,7 +538,8 @@ export class TracinTake {
   async overlayAt(slot: number): Promise<Overlay | null> {
     const p = await this.sweepRecord('overlay', slot);
     const ov = p ? parseOverlay(p) : null;
-    return ov && ov.coordSpace === 0 ? ov : null;
+    // the overlay is drawn on the video: it must be in the pixel space the video is stored in (0 = as captured, 1 = undistorted)
+    return ov && ov.coordSpace === (videoIsUndistorted(this.meta) ? 1 : 0) ? ov : null;
   }
 
   hasPose(slot: number) { return slot >= 0 && slot < this.slots.count && !Number.isNaN(this.joints[slot * 165]); }

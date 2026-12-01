@@ -133,6 +133,23 @@ describe('projection', () => {
     expect(makeProjector(meta)!.project(0, 0, -1, out, 0)).toBe(false);
     expect(makeProjector({ capture: { floor_T: null }, calibration: meta.calibration })).toBeNull();
   });
+
+  it('uses the undistorted intrinsics, and no lens model, for a video stored undistorted', () => {
+    const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const calibration = { extrinsic: { T_cam_lidar: I }, camera: { intrinsic: { fx: 877, fy: 874, cx: 889, cy: 632 }, distortion: { k1: 94, k2: 79, k3: 24, k4: 94.5, k5: 78, k6: 28 } }, undistorted: { intrinsic: { fx: 930, fy: 926, cx: 959.5, cy: 599.5 } } };
+    const out = [0, 0];
+    makeProjector({ capture: { floor_T: I }, calibration, video: { pixel_space: 'undistorted' } })!.project(0.4, -0.2, 2, out, 0);
+    expect(out[0]).toBeCloseTo(930 * 0.2 + 959.5, 9);
+    expect(out[1]).toBeCloseTo(926 * -0.1 + 599.5, 9);
+    // the same calibration with a video left as captured: the lens model and the camera's own intrinsics
+    const raw = [0, 0];
+    makeProjector({ capture: { floor_T: I }, calibration })!.project(0.4, -0.2, 2, raw, 0);
+    expect(Math.abs(raw[0] - out[0])).toBeGreaterThan(5);
+    // without the undistorted intrinsics there is nothing to project with: fall back to the lens model
+    const fallback = [0, 0];
+    makeProjector({ capture: { floor_T: I }, calibration: { ...calibration, undistorted: undefined }, video: { pixel_space: 'undistorted' } })!.project(0.4, -0.2, 2, fallback, 0);
+    expect(fallback).toEqual(raw);
+  });
 });
 
 describe('whole take, synthetic', () => {

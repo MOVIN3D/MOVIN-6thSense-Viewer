@@ -7,6 +7,8 @@ export interface TakeRef {
   name: string;
   /** recording start, ms since epoch; null when neither the folder name nor the metadata says */
   startMs: number | null;
+  /** takes opened in one go (one Open folder or one drop) share a batch number */
+  batch?: number;
 }
 
 export interface PairEntry {
@@ -30,11 +32,13 @@ export function timeFromName(name: string): number | null {
 export const isAlignedExport = (name: string) => /_aligned$/i.test(name);
 
 /**
- * One-to-one pairing. Closest start times first, within `toleranceSec`. A pool that holds exactly one
- * TRACIN and one EGO take is a pair whatever the clocks say. `manual` (tracin id -> ego id) wins over both.
- * Raw takes and aligned exports are paired as two separate pools.
+ * One-to-one pairing. `manual` (tracin id -> ego id) wins; then closest start times, within `toleranceSec`.
+ * Takes the clocks cannot pair are still a pair when there is no doubt which belong together: `kept` (pairs
+ * shown before, so that opening more folders does not break them), then one TRACIN and one EGO opened in
+ * the same batch, then one TRACIN and one EGO in the whole pool. Raw takes and aligned exports are paired
+ * as two separate pools.
  */
-export function pairTakes(takes: TakeRef[], manual: Record<string, string> = {}, toleranceSec = 60): PairEntry[] {
+export function pairTakes(takes: TakeRef[], manual: Record<string, string> = {}, toleranceSec = 60, kept: Record<string, string> = {}): PairEntry[] {
   const out: PairEntry[] = [];
   const delta = (t: TakeRef, e: TakeRef) => (t.startMs != null && e.startMs != null ? (e.startMs - t.startMs) / 1000 : null);
   const usedT = new Set<string>(), usedE = new Set<string>();
@@ -51,6 +55,15 @@ export function pairTakes(takes: TakeRef[], manual: Record<string, string> = {},
     for (const t of T) for (const e of E) { const d = delta(t, e); if (d != null && Math.abs(d) <= toleranceSec) cand.push({ t, e, d: Math.abs(d) }); }
     cand.sort((a, b) => a.d - b.d);
     for (const c of cand) if (!usedT.has(c.t.id) && !usedE.has(c.e.id)) add(c.t, c.e, 'time');
+    for (const [tid, eid] of Object.entries(kept)) {
+      const t = T.find((x) => x.id === tid), e = E.find((x) => x.id === eid);
+      if (t && e && !usedT.has(t.id) && !usedE.has(e.id)) add(t, e, 'only');
+    }
+    const batches = new Set(T.map((x) => x.batch).filter((b) => b != null));
+    for (const b of batches) {
+      const bt = T.filter((x) => x.batch === b), be = E.filter((x) => x.batch === b);
+      if (bt.length === 1 && be.length === 1 && !usedT.has(bt[0].id) && !usedE.has(be[0].id)) add(bt[0], be[0], 'only');
+    }
     const restT = T.filter((x) => !usedT.has(x.id)), restE = E.filter((x) => !usedE.has(x.id));
     if (restT.length === 1 && restE.length === 1 && T.length === 1 && E.length === 1) add(restT[0], restE[0], 'only');
   }

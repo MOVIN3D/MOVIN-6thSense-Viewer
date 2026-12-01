@@ -35,6 +35,23 @@ describe('pairTakes', () => {
     expect(p).toHaveLength(1);
     expect(p[0].how).toBe('only');
   });
+  it('a TRACIN and an EGO opened together stay a pair when another take is opened later', () => {
+    const t = { ...ref('tracin', 'take_20261201-142750'), batch: 1 }, e = { ...ref('ego', 'ego_20260930_181915_1690CC'), batch: 1 };
+    const later = { ...ref('ego', 'ego_20260930_181707_1690CC'), batch: 2 };
+    const p = pairTakes([t, e, later]);
+    expect(p.map((x) => [x.tracin?.name ?? null, x.ego?.name ?? null, x.how])).toEqual([
+      ['take_20261201-142750', 'ego_20260930_181915_1690CC', 'only'],
+      [null, 'ego_20260930_181707_1690CC', 'none'],
+    ]);
+  });
+  it('a pair shown before is kept, unless the clocks find a better partner', () => {
+    const t = { ...ref('tracin', 'take_20261201-142750'), batch: 1 }, e = { ...ref('ego', 'ego_20260930_181915_1690CC'), batch: 2 };
+    const kept = { [t.id]: e.id };
+    const other = { ...ref('ego', 'ego_20260930_181707_1690CC'), batch: 3 };
+    expect(pairTakes([t, e, other], {}, 60, kept)[0]).toMatchObject({ ego: { id: e.id }, how: 'only' });
+    const close = { ...ref('ego', 'ego_20261201_142752_AA'), batch: 3 };
+    expect(pairTakes([t, e, close], {}, 60, kept)[0]).toMatchObject({ ego: { id: close.id }, how: 'time' });
+  });
   it('aligned exports pair among themselves', () => {
     const p = pairTakes([ref('tracin', 'take_20261130-195051'), ref('ego', 'ego_20261130_195052_AA'), ref('tracin', 'take_20261130-195051_aligned'), ref('ego', 'ego_20261130_195052_AA_aligned')]);
     expect(p.map((x) => [x.tracin!.name, x.ego!.name])).toEqual([

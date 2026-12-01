@@ -24,12 +24,12 @@ async function startOf(kind: Found['kind'], name: string, files: FolderFiles): P
 }
 
 /** Every take folder among the given folders, whatever the folders are called: the content decides. */
-async function classify(folders: Map<string, FolderFiles>): Promise<Found[]> {
+async function classify(folders: Map<string, FolderFiles>, batch: number): Promise<Found[]> {
   const out: Found[] = [];
   for (const [folder, files] of folders) {
     const name = folder.split('/').pop() || folder || '(selected folder)';
     const kind = files.has('slots.idx') && files.has('chunks.idx') ? 'tracin' : EgoTake.isEgoFolder(files) ? 'ego' : null;
-    if (kind) out.push({ kind, id: `${kind}:${name}`, name, files, startMs: await startOf(kind, name, files) });
+    if (kind) out.push({ kind, id: `${kind}:${name}`, name, files, startMs: await startOf(kind, name, files), batch });
   }
   return out;
 }
@@ -68,9 +68,12 @@ export function App() {
   const [manual, setManual] = useState<Record<string, string>>({});
   const [current, setCurrent] = useState('');
   const [dropping, setDropping] = useState(false);
-  const state = useRef({ lib, manual, current });
-  state.current = { lib, manual, current };
-  const entries = useMemo(() => pairTakes(lib, manual), [lib, manual]);
+  // pairs made without clock evidence stay as they are when more folders are opened
+  const [kept, setKept] = useState<Record<string, string>>({});
+  const batchNo = useRef(0);
+  const state = useRef({ lib, manual, current, kept });
+  state.current = { lib, manual, current, kept };
+  const entries = useMemo(() => pairTakes(lib, manual, 60, kept), [lib, manual, kept]);
   const [toast, setToast] = useState('');
   const [layers, setLayers] = useState({ skeleton: true, contour: true, keypoints: true, points: true });
   const [rotate, setRotate] = useState(false);
@@ -100,17 +103,19 @@ export function App() {
   };
   /** Add take folders to the library; pairs are worked out again and the right one is put on screen. */
   const addFolders = async (folders: Map<string, FolderFiles>) => {
-    const items = await classify(folders);
+    const items = await classify(folders, ++batchNo.current);
     if (!items.length) { notify('No TRACIN take (slots.idx) or EGO take (video_live_*.mp4) found there.'); return; }
     const next = [...state.current.lib.filter((p) => !items.some((i) => i.id === p.id)), ...items];
+    // the pairs on the list so far that rest on nothing but being alone together are kept
+    const kept: Record<string, string> = {};
+    for (const p of pairTakes(state.current.lib, state.current.manual, 60, state.current.kept)) if (p.how === 'only' && p.tracin && p.ego) kept[p.tracin.id] = p.ego.id;
     state.current.lib = next; setLib(next);
-    const all = pairTakes(next, state.current.manual);
-    // stay on the take that is open (it may just have received its partner); otherwise show the first new one
-    const [ct, ce] = state.current.current.split('|');
+    state.current.kept = kept; setKept(kept);
+    const all = pairTakes(next, state.current.manual, 60, kept);
+    // show what was just opened (with its partner, which may be the take already on screen)
     const isNew = (p: PairEntry) => items.some((i) => i.id === p.tracin?.id || i.id === p.ego?.id);
-    const stay = state.current.current ? all.find((p) => (ct && p.tracin?.id === ct) || (!ct && ce && p.ego?.id === ce)) : undefined;
-    const target = stay ?? all.find(isNew) ?? all[0];
-    if (keyOf(target) !== state.current.current || isNew(target)) await openEntry(target, !stay);
+    const target = all.find(isNew) ?? all[0];
+    await openEntry(target, keyOf(target) !== state.current.current);
     const pairs = all.filter((p) => p.tracin && p.ego).length;
     notify(`Added ${items.length} take${items.length > 1 ? 's' : ''} · ${pairs} pair${pairs === 1 ? '' : 's'} in the list`);
   };
@@ -128,7 +133,7 @@ export function App() {
     for (const k of Object.keys(m)) if (m[k] === egoId) delete m[k];
     if (egoId) m[tid] = egoId; else delete m[tid];
     state.current.manual = m; setManual(m);
-    const p = pairTakes(state.current.lib, m).find((x) => x.tracin?.id === tid);
+    const p = pairTakes(state.current.lib, m, 60, state.current.kept).find((x) => x.tracin?.id === tid);
     if (p) await openEntry(p);
   };
   useEffect(() => { pick.current?.setAttribute('webkitdirectory', ''); }, []);

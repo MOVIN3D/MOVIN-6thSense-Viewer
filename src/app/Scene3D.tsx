@@ -3,12 +3,13 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { PARENTS, isLeftBone, isRightBone } from '../core/tracin/take';
 import { Session } from './session';
+import { Character, makeCharacter, poseCharacter } from './character';
 
 /** point cloud points nearer to the camera than this (metres) are hidden */
 const CLIP_NEAR = 1.0;
 
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
-export function Scene3D({ session, slot, showPoints, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; showPoints: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
+export function Scene3D({ session, slot, showPoints, showCharacter, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; showPoints: boolean; showCharacter: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   const frustum = useRef<{ group: THREE.Group; planes: THREE.Mesh[] } | null>(null);
   const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; render: () => void } | null>(null);
@@ -22,6 +23,9 @@ export function Scene3D({ session, slot, showPoints, egoCanvas, egoFrame, egoTic
   // what the scene currently holds, so that playback only redoes what changed
   const shown = useRef({ sweep: -1, tick: -1, points: false });
   const eyeTex = useRef<{ canvas: HTMLCanvasElement; tex: THREE.CanvasTexture }[]>([]);
+  // the character is made on first use; `ready` re-runs the pose effect once it has loaded
+  const character = useRef<Character | null>(null);
+  const [ready, setReady] = useState(0);
   const resetView = () => {
     const t = three.current, c = controlsRef.current, p = viewPose.current;
     if (!t || !c || !p) return;
@@ -45,6 +49,11 @@ export function Scene3D({ session, slot, showPoints, egoCanvas, egoFrame, egoTic
     controls.target.set(0, 0.9, 0);
     controls.update();
     scene.add(new THREE.GridHelper(10, 20, 0x3b4252, 0x23272e));
+    // light for the character (the other objects are unlit)
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.6));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+    sun.position.set(2, 5, 4);
+    scene.add(sun);
     // capture area: 5 x 5 m centred on the (new) origin
     const area = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-2.5, 2.5], [2.5, 2.5], [2.5, -2.5], [-2.5, -2.5]].map(([x, z]) => new THREE.Vector3(x, 0.002, z))), new THREE.LineBasicMaterial({ color: 0x1f5fbf }));
     scene.add(area);
@@ -132,10 +141,25 @@ export function Scene3D({ session, slot, showPoints, egoCanvas, egoFrame, egoTic
       return { canvas, tex };
     });
     shown.current = { sweep: -1, tick: -1, points: false };
+    character.current = null;
     three.current = { renderer, scene, camera, bones, joints, cloud, render };
     resize();
     return () => { ro.disconnect(); controls.dispose(); eyeTex.current.forEach((e) => e.tex.dispose()); eyeTex.current = []; renderer.dispose(); el.removeChild(renderer.domElement); three.current = null; };
   }, [take]);
+
+  // load the character the first time it is asked for (per scene)
+  useEffect(() => {
+    if (!showCharacter || character.current) return;
+    let cancelled = false;
+    makeCharacter().then((c) => {
+      const t = three.current;
+      if (cancelled || !t) return;
+      character.current = c;
+      t.scene.add(c.root);
+      setReady((n) => n + 1);
+    }).catch((e) => session.errors.push(`Character: ${(e as Error).message}`));
+    return () => { cancelled = true; };
+  }, [take, showCharacter]);
 
   useEffect(() => {
     const t = three.current;
@@ -143,7 +167,11 @@ export function Scene3D({ session, slot, showPoints, egoCanvas, egoFrame, egoTic
     let cancelled = false;
     const dz = take.originShiftZ; // old-origin takes are shown at the new origin
     const has = slot >= 0 && take.hasPose(slot);
-    t.bones.visible = t.joints.visible = has; // no pose: draw nothing instead of holding the last one
+    // no pose: draw nothing instead of holding the last one. The character replaces the line skeleton.
+    const ch = character.current;
+    const withChar = showCharacter && !!ch;
+    if (ch) ch.root.visible = withChar && poseCharacter(ch, take, slot, take.originShiftZ);
+    t.bones.visible = t.joints.visible = has && !withChar;
     if (has) {
       const j = take.jointsAt(slot);
       const bp = t.bones.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -219,7 +247,7 @@ export function Scene3D({ session, slot, showPoints, egoCanvas, egoFrame, egoTic
       t.render();
     });
     return () => { cancelled = true; };
-  }, [take, slot, showPoints, egoCanvas, egoFrame, egoTick, viewMode]);
+  }, [take, slot, showPoints, showCharacter, ready, egoCanvas, egoFrame, egoTick, viewMode]);
 
   useEffect(() => { modeRef.current = viewMode; if (controlsRef.current) controlsRef.current.enabled = viewMode === 'free'; }, [viewMode, take]);
 

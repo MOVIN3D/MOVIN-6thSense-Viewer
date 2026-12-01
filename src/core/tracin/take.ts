@@ -14,6 +14,13 @@ export const PARENTS = [
   31, 32, 33, 31, 35, 36, 31, 38, 39, 31, 41, 42, 31, 44, 45, 1, 47, 48, 49, 1, 51, 52, 53,
 ];
 export const BONE_COUNT = 55;
+/** bone names, the same as the joint names of the MOVIN character rigs */
+export const BONE_NAMES = ['Entity', 'Hips', 'Spine', 'Spine1', 'Spine2', 'Spine3', 'Neck', 'Neck1', 'Head',
+  'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand', 'RightHandThumb1', 'RightHandThumb2', 'RightHandThumb3', 'RightHandIndex1', 'RightHandIndex2', 'RightHandIndex3',
+  'RightHandMiddle1', 'RightHandMiddle2', 'RightHandMiddle3', 'RightHandRing1', 'RightHandRing2', 'RightHandRing3', 'RightHandPinky1', 'RightHandPinky2', 'RightHandPinky3',
+  'LeftShoulder', 'LeftArm', 'LeftForeArm', 'LeftHand', 'LeftHandThumb1', 'LeftHandThumb2', 'LeftHandThumb3', 'LeftHandIndex1', 'LeftHandIndex2', 'LeftHandIndex3',
+  'LeftHandMiddle1', 'LeftHandMiddle2', 'LeftHandMiddle3', 'LeftHandRing1', 'LeftHandRing2', 'LeftHandRing3', 'LeftHandPinky1', 'LeftHandPinky2', 'LeftHandPinky3',
+  'RightUpLeg', 'RightLeg', 'RightFoot', 'RightToeBase', 'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftToeBase'];
 export const BONE = { Hips: 1, Head: 8, RightHand: 12, LeftHand: 31, RightToeBase: 50, LeftToeBase: 54 };
 /** Right side bones 9..27 and 47..50, left 28..46 and 51..54. */
 export const isRightBone = (b: number) => (b >= 9 && b <= 27) || (b >= 47 && b <= 50);
@@ -152,9 +159,28 @@ export function rot6dToMatrix(r: ArrayLike<number>, ro: number, out: Float64Arra
   out[o + 6] = zx; out[o + 7] = zy; out[o + 8] = zz;
 }
 
+/** Column-major 3x3 at m[o..o+9) -> quaternion (x, y, z, w) at out[q..q+4). */
+export function matToQuat(m: ArrayLike<number>, o: number, out: Float32Array, q: number) {
+  const m00 = m[o], m10 = m[o + 1], m20 = m[o + 2], m01 = m[o + 3], m11 = m[o + 4], m21 = m[o + 5], m02 = m[o + 6], m12 = m[o + 7], m22 = m[o + 8];
+  const tr = m00 + m11 + m22;
+  let x, y, z, w;
+  if (tr > 0) { const s = 0.5 / Math.sqrt(tr + 1); w = 0.25 / s; x = (m21 - m12) * s; y = (m02 - m20) * s; z = (m10 - m01) * s; }
+  else if (m00 > m11 && m00 > m22) { const s = 2 * Math.sqrt(1 + m00 - m11 - m22); w = (m21 - m12) / s; x = 0.25 * s; y = (m01 + m10) / s; z = (m02 + m20) / s; }
+  else if (m11 > m22) { const s = 2 * Math.sqrt(1 + m11 - m00 - m22); w = (m02 - m20) / s; x = (m01 + m10) / s; y = 0.25 * s; z = (m12 + m21) / s; }
+  else { const s = 2 * Math.sqrt(1 + m22 - m00 - m11); w = (m10 - m01) / s; x = (m02 + m20) / s; y = (m12 + m21) / s; z = 0.25 * s; }
+  out[q] = x; out[q + 1] = y; out[q + 2] = z; out[q + 3] = w;
+}
+
 export interface Pose {
   /** world positions, 55 x 3 */
   pos: Float32Array;
+  /**
+   * Rotations as quaternions (x, y, z, w), 55 x 4, for driving a character rig: bone 1 (Hips) is its
+   * world rotation R(Entity) R(Hips); bones 2..54 are relative to the parent; bone 0 is unused.
+   */
+  rot: Float32Array;
+  /** skeleton offsets (rest offset from the parent, m), 55 x 3; bones 0 and 1 are zero */
+  offsets: Float32Array;
   /** world rotation of the Head bone, column-major 3x3 */
   headRot: Float32Array;
   contactL: number;
@@ -188,8 +214,17 @@ export function poseFromPayload(p: Uint8Array): Pose | null {
     }
   }
   const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+  const rot = new Float32Array(BONE_COUNT * 4), offsets = new Float32Array(BONE_COUNT * 3);
+  matToQuat(R, 9, rot, 4); // Hips in the world
+  for (let b = 2; b < BONE_COUNT; b++) {
+    rot6dToMatrix(f, 165 + 6 * b, local, 0);
+    matToQuat(local, 0, rot, b * 4);
+    for (let k = 0; k < 3; k++) offsets[b * 3 + k] = f[827 + 3 * (b - 1) + k];
+  }
   return {
     pos: Float32Array.from(T),
+    rot,
+    offsets,
     headRot: Float32Array.from(R.subarray(BONE.Head * 9, BONE.Head * 9 + 9)),
     contactL: clamp01(f[825]),
     contactR: clamp01(f[826]),
@@ -354,6 +389,10 @@ export class TracinTake {
   joints!: Float32Array;
   contacts!: Float32Array;
   headRot!: Float32Array;
+  /** per slot the rotations of Pose.rot (55 x 4), NaN when there is no pose */
+  rot!: Float32Array;
+  /** skeleton offsets of the take (55 x 3): those of the last pose, as the BVH export does; null without poses */
+  boneOffsets: Float32Array | null = null;
   warnings: string[] = [];
   /** dz added to world z so that an old-origin take uses the new origin (0 for new takes) */
   originShiftZ = 0;
@@ -395,6 +434,8 @@ export class TracinTake {
     this.joints = new Float32Array(n * BONE_COUNT * 3).fill(NaN);
     this.contacts = new Float32Array(n * 2).fill(NaN);
     this.headRot = new Float32Array(n * 9).fill(NaN);
+    this.rot = new Float32Array(n * BONE_COUNT * 4).fill(NaN);
+    let lastPose = -1;
     const motionChunks = this.chunks.filter((c) => c.stream === STREAM.motion);
     let done = 0;
     for (const c of motionChunks) {
@@ -405,6 +446,8 @@ export class TracinTake {
         if (!pose) continue;
         this.joints.set(pose.pos, i * 165);
         this.headRot.set(pose.headRot, i * 9);
+        this.rot.set(pose.rot, i * BONE_COUNT * 4);
+        if (i > lastPose && pose.offsets.every((v) => Number.isFinite(v))) { lastPose = i; this.boneOffsets = pose.offsets; }
         this.contacts[i * 2] = pose.contactL;
         this.contacts[i * 2 + 1] = pose.contactR;
       }
@@ -475,6 +518,7 @@ export class TracinTake {
   }
 
   hasPose(slot: number) { return slot >= 0 && slot < this.slots.count && !Number.isNaN(this.joints[slot * 165]); }
+  rotAt(slot: number): Float32Array { return this.rot.subarray(slot * BONE_COUNT * 4, (slot + 1) * BONE_COUNT * 4); }
   jointsAt(slot: number): Float32Array { return this.joints.subarray(slot * 165, slot * 165 + 165); }
 
   /** video sample index of a slot, or -1 when the slot has no video frame */

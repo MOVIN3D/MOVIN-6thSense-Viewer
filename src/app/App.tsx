@@ -75,7 +75,7 @@ export function App() {
   state.current = { lib, manual, current, kept };
   const entries = useMemo(() => pairTakes(lib, manual, 60, kept), [lib, manual, kept]);
   const [toast, setToast] = useState('');
-  const [layers, setLayers] = useState({ skeleton: true, contour: true, keypoints: true, points: true });
+  const [layers, setLayers] = useState({ skeleton: true, contour: true, keypoints: true, points: true, character: false });
   const [rotate, setRotate] = useState(false);
   // the layout is fixed at 1600 x 900 and scaled as a whole to the window
   const [scale, setScale] = useState(() => Math.min(window.innerWidth / 1600, window.innerHeight / 900));
@@ -258,8 +258,11 @@ export function App() {
           <div className="views">
             <div className="quad">
               {/* each panel carries its own view options in its title bar */}
-              {T ? <Scene3D session={session} slot={v.slot} showPoints={layers.points} egoCanvas={E ? egoView.canvas : null} egoFrame={v.egoFrame} egoTick={egoView.tick}
-                tools={<label><input type="checkbox" checked={layers.points} onChange={() => setLayers({ ...layers, points: !layers.points })} />points</label>} /> : <div className="panel" />}
+              {T ? <Scene3D session={session} slot={v.slot} showPoints={layers.points} showCharacter={layers.character} egoCanvas={E ? egoView.canvas : null} egoFrame={v.egoFrame} egoTick={egoView.tick}
+                tools={<>
+                  <label title="Show the motion on the MOVIN character, with the recorded person's bone lengths"><input type="checkbox" checked={layers.character} onChange={() => setLayers({ ...layers, character: !layers.character })} />character</label>
+                  <label><input type="checkbox" checked={layers.points} onChange={() => setLayers({ ...layers, points: !layers.points })} />points</label>
+                </>} /> : <div className="panel" />}
               {T ? <TracinVideo session={session} slot={v.slot} sample={v.sample} layers={layers} focused={false} onFocus={() => {}}
                 tools={<>
                   <label><input type="checkbox" checked={layers.skeleton} onChange={() => setLayers({ ...layers, skeleton: !layers.skeleton })} />skeleton</label>

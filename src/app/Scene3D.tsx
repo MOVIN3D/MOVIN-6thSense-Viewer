@@ -209,7 +209,7 @@ export function Scene3D({ session, slot, showPoints, egoCanvas, egoFrame, egoTic
       const pos = new Float32Array(pc.count * 3), col = new Float32Array(pc.count * 3);
       for (let i = 0; i < pc.count; i++) {
         pos[i * 3] = pc.xyz[i * 3]; pos[i * 3 + 1] = pc.xyz[i * 3 + 1]; pos[i * 3 + 2] = pc.xyz[i * 3 + 2] + dz;
-        const v = 0.25 + (pc.intensity[i] / 255) * 0.75;
+        const v = pc.intensity ? 0.25 + (pc.intensity[i] / 255) * 0.75 : 0.8; // format 2 has no intensity
         if (i < pc.personCount) col.set([1.0, 0.85, 0.2], i * 3); // points of the tracked person come first
         else col.set([0.35 * v, 0.6 * v, 0.9 * v], i * 3);
       }

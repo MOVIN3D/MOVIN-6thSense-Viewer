@@ -87,10 +87,25 @@ describe('points and overlay', () => {
     const pc = parsePoints(p)!;
     expect(pc.count).toBe(2);
     expect(Array.from(pc.xyz.subarray(0, 4)).map((v) => +v.toFixed(3))).toEqual([0.723, 0.68, 0.015, -1]);
-    expect(pc.intensity[0]).toBe(2);
+    expect(pc.intensity![0]).toBe(2);
     expect(pc.isWorld).toBe(true);
     expect(pc.personCount).toBe(1);
     expect(parsePoints(p.subarray(0, 40))).toBeNull(); // wrong length
+  });
+  it('PackedPoint6 (format 2, no intensity)', () => {
+    const p = new Uint8Array(32 + 12);
+    const dv = new DataView(p.buffer);
+    dv.setUint32(0, 2, true); dv.setUint8(4, 2); dv.setUint8(5, 1); dv.setUint16(6, 1, true); dv.setUint32(28, 1, true);
+    dv.setInt16(32, 723, true); dv.setInt16(34, 680, true); dv.setInt16(36, 15, true);
+    dv.setInt16(38, -1000, true); dv.setInt16(40, 2000, true); dv.setInt16(42, -5, true);
+    const pc = parsePoints(p)!;
+    expect(pc.count).toBe(2);
+    expect(Array.from(pc.xyz).map((v) => +v.toFixed(3))).toEqual([0.723, 0.68, 0.015, -1, 2, -0.005]);
+    expect(pc.intensity).toBeNull();
+    expect(pc.personCount).toBe(1);
+    expect(parsePoints(p.subarray(0, 43))).toBeNull(); // wrong length
+    dv.setUint8(4, 3);
+    expect(parsePoints(p)).toBeNull(); // unknown format
   });
   it('overlay with one person and a pose is exactly 24 + (28 + 2 + 4n) + 244 bytes', () => {
     const n = 45;

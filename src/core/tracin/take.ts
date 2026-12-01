@@ -203,25 +203,29 @@ export interface PointCloud {
   count: number;
   /** xyz in metres */
   xyz: Float32Array;
-  intensity: Uint8Array;
+  /** null for format 2 (PackedPoint6), which has no intensity */
+  intensity: Uint8Array | null;
   isWorld: boolean;
   personCount: number;
 }
 
+/** format 2 = PackedPoint6 (x, y, z i16 mm; new takes), 1 = PackedPoint7 (+ u8 intensity; old takes). Read per record. */
 export function parsePoints(p: Uint8Array): PointCloud | null {
   if (p.length < 32) return null;
   const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
   const count = dv.getUint32(0, true);
-  if (dv.getUint8(4) !== 1 || p.length !== 32 + 7 * count) return null;
+  const format = dv.getUint8(4);
+  const stride = format === 2 ? 6 : format === 1 ? 7 : 0;
+  if (!stride || p.length !== 32 + stride * count) return null; // unknown format or wrong length: skip the record
   const flags = dv.getUint16(6, true);
   const xyz = new Float32Array(count * 3);
-  const intensity = new Uint8Array(count);
+  const intensity = stride === 7 ? new Uint8Array(count) : null;
   for (let i = 0; i < count; i++) {
-    const o = 32 + 7 * i;
+    const o = 32 + stride * i;
     xyz[3 * i] = dv.getInt16(o, true) / 1000;
     xyz[3 * i + 1] = dv.getInt16(o + 2, true) / 1000;
     xyz[3 * i + 2] = dv.getInt16(o + 4, true) / 1000;
-    intensity[i] = dv.getUint8(o + 6);
+    if (intensity) intensity[i] = dv.getUint8(o + 6);
   }
   return { count, xyz, intensity, isWorld: dv.getUint8(5) === 1, personCount: flags & 1 ? dv.getUint32(28, true) : 0 };
 }

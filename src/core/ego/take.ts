@@ -43,6 +43,8 @@ export class EgoTake {
   hostRecvUs: Float64Array | null = null;
   /** capture sequence number per frame (frame_map grade only) */
   captureSeq: Float64Array | null = null;
+  /** 1 for frames whose capture_seq / host_recv_us were estimated (frame_map.csv did not list them); null when none */
+  estimated: Uint8Array | null = null;
   /** camera host wall clock (epoch µs) of frame 0, from frame_map.csv; 0 when unknown */
   hostEpochUs = 0;
   /** x range of each eye inside the side-by-side frame */
@@ -133,6 +135,11 @@ export class EgoTake {
    * host_recv_us is the camera host's wall clock when the frame arrived and jitters by tens of ms, so the
    * frame time is a straight line fitted to (capture_seq, host_recv_us) per 60 s window. Frames the encoder
    * dropped leave a hole in capture_seq and therefore in time, which sample counting would not show.
+   *
+   * A frame_map.csv that lists only some of the video frames (seen: the rows of the last segment missing)
+   * is still used: the listed frames keep their own values, and the others get a capture_seq that continues
+   * from their neighbours (no dropped frames assumed there) and a time from the line fitted to the listed
+   * ones, so the take keeps the camera's real frame rate. Those frames are marked in `estimated`.
    */
   private applyFrameMap(text: string, videos: string[]) {
     const lines = text.split(/\r?\n/).filter((l) => l.length);
@@ -145,58 +152,86 @@ export class EgoTake {
     }
     const segFirst = new Map<number, number>();
     this.segments.forEach((s) => { const n = Number(/(\d+)\.mp4$/i.exec(s.src.name)?.[1] ?? 0); segFirst.set(videos.length === 1 && !/live/.test(s.src.name) ? 0 : n, s.first); });
-    const rows: { g: number; seq: number; r: number }[] = [];
+    const listed = new Map<number, { seq: number; r: number }>();
     for (let i = 1; i < lines.length; i++) {
       const p = lines[i].split(',');
       const first = segFirst.get(Number(p[ci.seg]));
       if (first === undefined) continue;
       const g = first + Number(p[ci.fis]);
-      if (!(g >= 0 && g < this.frameCount)) continue;
-      rows.push({ g, seq: Number(p[ci.seq]), r: Number(p[ci.recv]) }); // host_recv_us: epoch microseconds, below 2^53
+      if (!(g >= 0 && g < this.frameCount) || listed.has(g)) continue;
+      listed.set(g, { seq: Number(p[ci.seq]), r: Number(p[ci.recv]) }); // host_recv_us: epoch microseconds, below 2^53
     }
-    rows.sort((x, y) => x.g - y.g);
-    const mapped = rows.length;
-    // A take exported by this viewer is cut without re-encoding, so its video files start at a keyframe and
-    // can hold a few frames before the take proper. frame_map.csv lists the frames that belong to the take;
-    // the others are never shown.
-    const trimmed = !!this.metadata?.movin_alignment;
-    if (mapped !== this.frameCount && !(trimmed && mapped > 0)) {
-      this.warnings.push(`frame_map.csv covers only ${mapped} of ${this.frameCount} video frames; frame times come from the video sample times.`);
+    if (!listed.size) {
+      this.warnings.push('frame_map.csv lists none of the video frames; frame times come from the video sample times.');
       return;
     }
-    this.decodeIndex = Int32Array.from(rows, (x) => x.g);
-    this.frameCount = mapped;
-    const recv0 = rows[0].r;
-    this.hostEpochUs = recv0;
-    const seq = Float64Array.from(rows, (x) => x.seq);
-    const recv = Float64Array.from(rows, (x) => (x.r - recv0) / 1e6);
-    const time = new Float64Array(this.frameCount);
+    // A take exported by this viewer is cut without re-encoding, so its video files start at a keyframe and
+    // can hold a few frames before the take proper. There frame_map.csv lists exactly the take's frames.
+    const trimmed = !!this.metadata?.movin_alignment;
+    let gs: number[];
+    if (trimmed) gs = [...listed.keys()].sort((x, y) => x - y);
+    else {
+      gs = Array.from({ length: this.frameCount }, (_, g) => g);
+      const missing = this.frameCount - listed.size;
+      if (missing > 0) this.warnings.push(`frame_map.csv lists ${listed.size} of ${this.frameCount} video frames; capture_seq and times of the other ${missing} are estimated from the listed ones.`);
+    }
+    const n = gs.length;
+    const seq = new Float64Array(n), recvUs = new Float64Array(n), est = new Uint8Array(n);
+    // capture_seq: listed, or continued from the nearest listed frame before (else after) by the frame count
+    let lastK = -1;
+    for (let k = 0; k < n; k++) {
+      const row = listed.get(gs[k]);
+      if (row) { seq[k] = row.seq; recvUs[k] = row.r; lastK = k; }
+      else { est[k] = 1; seq[k] = lastK >= 0 ? seq[lastK] + (gs[k] - gs[lastK]) : NaN; }
+    }
+    for (let k = n - 1, next = -1; k >= 0; k--) {
+      if (!est[k]) { next = k; continue; }
+      if (Number.isNaN(seq[k])) seq[k] = seq[next] - (gs[next] - gs[k]);
+    }
+    for (let k = 1; k < n; k++) if (seq[k] <= seq[k - 1]) seq[k] = seq[k - 1] + 1; // a guess must not run into a listed number
+
+    // time: straight lines fitted to the listed frames, 60 s windows; estimated frames use the window around them
+    const known = Array.from({ length: n }, (_, k) => k).filter((k) => !est[k]);
+    const recv0 = recvUs[known[0]];
     const WINDOW = 60;
+    const fits: { from: number; to: number; s0: number; slope: number; icpt: number }[] = [];
     let a = 0;
-    while (a < this.frameCount) {
+    while (a < known.length) {
       let b = a;
-      while (b < this.frameCount && recv[b] - recv[a] < WINDOW) b++;
-      if (this.frameCount - b < 30) b = this.frameCount; // do not leave a tiny last window
+      const ra = (recvUs[known[a]] - recv0) / 1e6;
+      while (b < known.length && (recvUs[known[b]] - recv0) / 1e6 - ra < WINDOW) b++;
+      if (known.length - b < 30) b = known.length; // do not leave a tiny last window
       let sx = 0, sy = 0, sxx = 0, sxy = 0;
-      const n = b - a;
-      for (let i = a; i < b; i++) { const x = seq[i] - seq[a]; sx += x; sy += recv[i]; sxx += x * x; sxy += x * recv[i]; }
-      const den = n * sxx - sx * sx;
-      const slope = n > 1 && den > 0 ? (n * sxy - sx * sy) / den : this.period;
-      const icpt = (sy - slope * sx) / n;
-      for (let i = a; i < b; i++) time[i] = icpt + slope * (seq[i] - seq[a]);
+      const m = b - a, s0 = seq[known[a]];
+      for (let i = a; i < b; i++) { const x = seq[known[i]] - s0, y = (recvUs[known[i]] - recv0) / 1e6; sx += x; sy += y; sxx += x * x; sxy += x * y; }
+      const den = m * sxx - sx * sx;
+      const slope = m > 1 && den > 0 ? (m * sxy - sx * sy) / den : this.period;
+      fits.push({ from: seq[known[a]], to: seq[known[b - 1]], s0, slope, icpt: (sy - slope * sx) / m });
       a = b;
     }
+    const lineAt = (q: number) => { let w = fits[0]; for (const f of fits) if (q >= f.from) w = f; return w.icpt + w.slope * (q - w.s0); };
+    const time = new Float64Array(n);
+    for (let k = 0; k < n; k++) time[k] = lineAt(seq[k]);
     const t0 = time[0];
-    for (let i = 0; i < this.frameCount; i++) time[i] -= t0;
-    for (let i = 1; i < this.frameCount; i++) if (time[i] <= time[i - 1]) time[i] = time[i - 1] + 1e-6; // window joins stay monotonic
-    const first = seq[0], last = seq[this.frameCount - 1];
-    if (last > first) this.period = (time[this.frameCount - 1] - time[0]) / (last - first);
+    for (let k = 0; k < n; k++) time[k] -= t0;
+    for (let k = 1; k < n; k++) if (time[k] <= time[k - 1]) time[k] = time[k - 1] + 1e-6; // window joins stay monotonic
+    for (let k = 0; k < n; k++) if (est[k]) recvUs[k] = Math.round(recv0 + (time[k] + t0) * 1e6);
+
+    this.decodeIndex = trimmed ? Int32Array.from(gs) : null;
+    this.frameCount = n;
+    const first = seq[0], last = seq[n - 1];
+    if (last > first) this.period = (time[n - 1] - time[0]) / (last - first);
     this.time = time;
     this.captureSeq = seq;
-    this.hostRecvUs = Float64Array.from(rows, (x) => x.r);
-    this.hostEpochUs += t0 * 1e6;
+    this.hostRecvUs = recvUs;
+    this.estimated = est.some((v) => v) ? est : null;
+    this.hostEpochUs = recv0 + t0 * 1e6;
     this.timeBasis = 'frame_map';
-    const holes = last - first + 1 - this.frameCount;
+    // a pair exported from a take with an incomplete frame_map.csv says which rows were estimated then
+    const marked: [number, number][] = this.metadata?.movin_alignment?.egoFrameMapEstimated ?? [];
+    const nMarked = marked.reduce((sum, [x, y]) => sum + (y - x + 1), 0);
+    if (nMarked > 0) this.warnings.push(`${nMarked} rows of frame_map.csv were estimated when this pair was exported (the camera's frame_map.csv was incomplete).`);
+    const holes = last - first + 1 - n;
     if (holes > 0) this.warnings.push(`${holes} frames are missing from the capture sequence.`);
   }
 

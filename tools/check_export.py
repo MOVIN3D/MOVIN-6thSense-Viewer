@@ -216,7 +216,7 @@ def check_ego(d):
     (warn if holes else ok)(f'{holes} frames missing from capture_seq' if holes else 'no holes in capture_seq')
     recv = [r[3] for r in fm]
     if recv[0] < 10 ** 15:
-        warn('frame_map.csv host_recv_us is not an epoch time: the source frame_map was incomplete, capture_seq and host_recv_us were rebuilt (spec 4.3)')
+        warn('frame_map.csv host_recv_us is not an epoch time: exported by a build that rebuilt an incomplete frame_map (spec 4.3); export again from the original takes')
     else:
         ok('host_recv_us is the camera wall clock')
 
@@ -266,6 +266,11 @@ def check_pair(td, ed):
           f'partner {ta["partner"]} / {ea["partner"]}')
     for name in (os.path.basename(td.rstrip('/\\')), os.path.basename(ed.rstrip('/\\'))):
         check(not name.endswith('_aligned_aligned'), f'{name}: one _aligned suffix', f'{name}: _aligned twice (made by a build before 2026-12-01 PM)')
+    est = ea.get('egoFrameMapEstimated') or []
+    if est:
+        n_est = sum(b - a + 1 for a, b in est)
+        check(all(0 <= a <= b < len(fm) for a, b in est), 'egoFrameMapEstimated ranges are inside frame_map.csv', f'egoFrameMapEstimated {est} outside frame_map.csv')
+        warn(f'{n_est} of {len(fm)} frame_map.csv rows are estimates (the camera\'s frame_map.csv did not list them, spec 4.3): rows {est}')
     ts, es = ta['source']['tracinSlots'], ta['source']['egoFrames']
     check(ts[1] - ts[0] + 1 == n, f'source.tracinSlots {ts} = {n} slots', f'source.tracinSlots {ts} vs {n} slots')
     check(es[1] - es[0] + 1 == len(fm), f'source.egoFrames {es} = {len(fm)} frames', f'source.egoFrames {es} vs {len(fm)} frames')

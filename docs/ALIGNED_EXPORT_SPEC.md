@@ -93,25 +93,25 @@ TRACIN slot 2개마다 한 행. 행 `k`는 slot `2k`(그리고 `2k+1`)에 해당
 | `has_pose` | 0 또는 1 | slot `2k`에 자세(motion record, `motion_floats = 989`)가 있으면 1 |
 | `tracin_video_frame` | 정수 또는 빈칸 | slot `2k`의 TRACIN 영상 프레임. `video.mp4`를 처음부터 디코딩했을 때의 순번. 영상이 없으면 빈칸 |
 
-예 (T1 샘플, 첫 행과 끝 행):
+예 (T1 묶음, 첫 행과 끝 행):
 
 ```
 row,slot,ego_frame,segment,frame_in_segment,capture_seq,ego_t_s,dt_ms,has_pose,tracin_video_frame
-0,0,0,0,4,1686,0.000000,0.000,1,0
-1,2,1,0,5,1687,0.033333,-0.000,1,2
-2,4,2,0,6,1688,0.066667,-0.000,1,4
+0,0,0,0,5,1687,0.004768,4.768,1,3
+1,2,1,0,6,1688,0.038047,4.713,1,5
+2,4,2,0,7,1689,0.071325,4.659,1,7
 …
-785,1570,785,1,668,2471,26.166667,-0.000,1,1570
+782,1564,783,1,667,2470,26.061953,-4.713,1,1567
 ```
 
-**EGO 프레임이 표에서 빠지는 곳** (실제 30.06 fps EGO take로 만든 표의 일부):
+**EGO 프레임이 표에서 빠지는 곳** (같은 T1 묶음, 13초 근처):
 
 ```
 row,slot,ego_frame,…,ego_t_s,dt_ms,…
-256,512,256,…,8.516814,-16.520,…
-257,514,257,…,8.550083,-16.584,…
-258,516,259,…,8.616620,16.620,…      ← EGO 프레임 258은 어느 행에도 쓰이지 않는다
-259,518,260,…,8.649889,16.556,…
+390,780,390,…,12.983443,-16.557,…
+391,782,391,…,13.016721,-16.612,…
+392,784,393,…,13.083279,16.612,…      ← EGO 프레임 392는 어느 행에도 쓰이지 않는다
+393,786,394,…,13.116557,16.557,…
 ```
 
 알아 둘 점:
@@ -145,7 +145,7 @@ row,slot,ego_frame,…,ego_t_s,dt_ms,…
 | `cam0`: `[160, 2080)` | **오른눈**(`calibration.json`의 `cam0.position = "right"`), 1920 × 1200 |
 | `cam1`: `[2080, 4000)` | **왼눈**(`cam1.position = "left"`), 1920 × 1200 |
 
-**잘라낸 앞부분**: 재인코딩 없이 자르므로 각 take의 첫 파일은 keyframe에서 시작한다. 그래서 `video_live_0000.mp4`의 앞쪽 최대 29프레임은 take에 속하지 않는다(3장 예에서는 `frame_in_segment` 0–3). **take에 속하는 프레임은 `frame_map.csv`에 적힌 것뿐이다.** 마지막 파일은 take의 마지막 프레임에서 끝난다.
+**잘라낸 앞부분**: 재인코딩 없이 자르므로 각 take의 첫 파일은 keyframe에서 시작한다. 그래서 `video_live_0000.mp4`의 앞쪽 최대 29프레임은 take에 속하지 않는다(3장 예에서는 `frame_in_segment` 0–4). **take에 속하는 프레임은 `frame_map.csv`에 적힌 것뿐이다.** 마지막 파일은 take의 마지막 프레임에서 끝난다.
 
 ### 4.2 `frame_map.csv`
 
@@ -157,16 +157,20 @@ row,slot,ego_frame,…,ego_t_s,dt_ms,…
 
 ### 4.3 주의: 원본 `frame_map.csv`가 불완전한 경우
 
-원본 take의 `frame_map.csv` 행 수가 영상 프레임 수와 다르면(예: 펌웨어가 마지막 segment의 행을 쓰지 않은 경우), 뷰어는 frame_map을 쓰지 않고 MP4 sample 시각으로 프레임 시각을 정한다. 이때 Export한 `frame_map.csv`는 **원본 값이 아니라 다시 만든 값**이다.
+카메라의 `frame_map.csv`가 영상 프레임 일부만 적고 있을 수 있다(예: 마지막 segment의 행이 없음). 그래도 뷰어는 적힌 행을 그대로 쓴다.
 
-| 열 | 다시 만든 값 |
+| 프레임 | Export한 `frame_map.csv`의 값 |
 |---|---|
-| `capture_seq` | 1, 2, 3, … (내보낸 첫 프레임부터 다시 셈. 구멍 없음) |
-| `host_recv_us` | epoch가 아니라 **원본 take 첫 프레임부터의 µs**(MP4 sample 시각) |
+| 카메라가 적은 프레임 | 카메라의 `capture_seq`, `host_recv_us` **그대로** |
+| 적히지 않은 프레임 | **추정값.** `capture_seq`는 가장 가까운 적힌 프레임에서 프레임 수만큼 이어서 센다(그 사이에 놓친 프레임은 없다고 가정). `host_recv_us`는 적힌 프레임들에 맞춘 직선(실제 프레임 속도, epoch µs)에서 계산한다 |
 
-구별하는 법: `host_recv_us` 값이 10¹⁵보다 작으면(= 2001년 이전 epoch) 다시 만든 값이다. 이 경우 EGO 프레임 시각은 MP4의 공칭 30.000 fps 타임스탬프에서 온다. 그래서 `sync.csv`의 `dt_ms`가 모두 0이고 표에서 빠지는 EGO 프레임도 없다. 실제 EGO 속도(약 30.05 fps)는 반영되지 않으므로, 이런 take는 정렬한 곳에서 멀어질수록 1분에 약 100 ms씩 어긋날 수 있다. 카메라가 놓친 프레임이 있었다면 그 구멍도 보이지 않는다. 뷰어의 Alerts 패널에 `frame_map.csv covers only N of M video frames`가 떴던 take가 여기에 해당한다.
+- 추정한 행은 EGO `metadata.json`의 `movin_alignment.egoFrameMapEstimated`에 `[[첫 행, 끝 행], …]`(내보낸 `frame_map.csv`의 0부터 센 행 번호, 끝 포함)으로 적힌다. 이 키가 없으면 모든 행이 카메라 값이다.
+- 추정한 구간도 시각은 실제 프레임 속도(약 30.05 fps)를 따른다. 그래서 `sync.csv`는 이 구간에서도 정상으로 동작한다. 다만 이 구간에서 카메라가 프레임을 놓쳤다면 그 구멍은 알 수 없다.
+- 뷰어의 Alerts에는 `frame_map.csv lists N of M video frames …`(원본) 또는 `N rows of frame_map.csv were estimated …`(편집본)로 표시된다.
 
-> 확인된 사례: 샘플 `ego_20260930_181915_1690CC`는 영상 2592프레임(파일 3개)인데 `frame_map.csv`에는 segment 0·1의 1802행만 있다. 그런데 `encode_gaps.json`은 `frame_map_rows: 2592`라고 적고 있다. 카메라 쪽 확인이 필요하다. **T1 묶음이 이 경우다**: `dt_ms`가 모두 0이고 빠지는 EGO 프레임이 없으며, 26초 구간 끝에서 실제로는 최대 약 40 ms 어긋나 있을 수 있다.
+> 2026-12-01 오후 이전 빌드는 이 경우 적힌 행까지 버리고 모든 값을 다시 만들었다(`capture_seq`를 1부터, `host_recv_us`를 epoch가 아닌 take 첫 프레임부터의 µs로, 시각은 공칭 30.000 fps). `host_recv_us`가 10¹⁵보다 작으면 그 빌드의 결과물이니 원본에서 다시 내보낸다.
+
+> 확인된 사례: 샘플 `ego_20260930_181915_1690CC`는 영상 2592프레임(파일 3개)인데 `frame_map.csv`에는 segment 0·1의 1802행만 있다. 그런데 `encode_gaps.json`은 `frame_map_rows: 2592`라고 적고 있다. 카메라 쪽 확인이 필요하다. **T1 묶음이 이 경우다**: 784행 중 앞 116행(원본 프레임 1686–1801)이 카메라 값이고, 뒤 668행이 추정값이다(`egoFrameMapEstimated: [[116, 783]]`). 추정 구간의 시각도 카메라가 적은 행에서 잰 실제 속도 30.049 fps를 따른다.
 
 ### 4.4 `calibration.json` (스테레오 보정)
 
@@ -201,26 +205,28 @@ TRACIN `take.json`과 EGO `metadata.json`에 같은 객체가 들어간다(`part
 ```json
 "movin_alignment": {
   "schema": "movin.alignment/1",
-  "pair": "take_20261201-142750_aligned_aligned|ego_20260930_181915_1690CC_aligned_aligned|0|0",
-  "partner": "ego_20260930_181915_1690CC_aligned",
-  "offsetSec": 0,
+  "pair": "take_20261201-142750|ego_20260930_181915_1690CC|3543|1686",
+  "partner": "take_20261201-142750_aligned",
+  "offsetSec": 0.004768,
   "source": {
-    "tracin": "take_20261201-142750_aligned_aligned",
-    "ego": "ego_20260930_181915_1690CC_aligned_aligned",
-    "tracinSlots": [0, 1571],
-    "egoFrames": [0, 785]
+    "tracin": "take_20261201-142750",
+    "ego": "ego_20260930_181915_1690CC",
+    "tracinSlots": [3543, 5108],
+    "egoFrames": [1686, 2469]
   },
-  "exportedAt": "…"
+  "exportedAt": "…",
+  "egoFrameMapEstimated": [[116, 783]]
 }
 ```
 
-(T1 묶음의 값. T1은 이전 빌드로 한 번 내보낸 쌍(`…_aligned_aligned`)을 다시 내보낸 것이라 `source`가 그 쌍을 가리킨다.)
+(T1 묶음 EGO `metadata.json`의 값. `egoFrameMapEstimated`는 4.3절.)
 
 | 키 | 뜻 |
 |---|---|
 | `pair` | 한 쌍의 식별자. 두 폴더에서 같다 |
 | `partner` | 짝 폴더의 이름 |
-| `offsetSec` | 내보낸 EGO 첫 프레임의 TRACIN 시각(초) = `sync.csv` 첫 행의 `ego_t_s`. 6.3절 규칙 때문에 보통 0이다 |
+| `offsetSec` | 내보낸 EGO 첫 프레임의 TRACIN 시각(초) = `sync.csv` 첫 행의 `ego_t_s`. 6.3절 규칙 때문에 반 slot(8.3 ms) 이내다 |
+| `egoFrameMapEstimated` | (EGO 쪽에만, 있을 때만) 추정값으로 채운 `frame_map.csv` 행 범위. 4.3절 |
 | `source.tracin`, `source.ego` | 잘라낸 원본 take의 폴더 이름. 이미 내보낸 쌍을 다시 내보냈으면 그 쌍의 이름이다 |
 | `source.tracinSlots` | 원본 TRACIN take에서 잘라낸 slot 범위 `[첫, 끝]`(끝 포함) |
 | `source.egoFrames` | 원본 EGO take에서 잘라낸 프레임 범위 `[첫, 끝]`(끝 포함, frame_map 순서 번호) |
@@ -336,7 +342,7 @@ slot `k`의 시각은 `k/60` 초로 정확하다(TRACIN 명세 3.3). 실제 촬�
 - [ ] `sync.csv`의 `ego_frame`은 0에서 시작해 1(빠진 곳은 2)씩 늘고, 마지막 값 = `frame_map.csv` 행 수 − 1 = `metadata.json`의 `frame_count` − 1.
 - [ ] `|dt_ms|` ≤ 반 EGO 프레임(약 16.6 ms), 첫 행의 `dt_ms` ≈ 0.
 - [ ] `has_pose`는 그 slot의 motion record에 989개 float가 있는지와 맞는다.
-- [ ] `frame_map.csv`의 `host_recv_us`가 10¹⁵ 미만이면 4.3절의 경우다(놓친 프레임 정보 없음).
+- [ ] EGO `metadata.json`에 `movin_alignment.egoFrameMapEstimated`가 있으면 그 행들은 추정값이다(4.3절). `host_recv_us`가 10¹⁵ 미만이면 이전 빌드의 결과물이니 다시 내보낸다.
 - [ ] EGO 영상은 full range로 디코딩한다.
 
 이 목록은 `check_export.py`(뷰어 저장소의 `tools/`, 전달 묶음에도 포함)로 한 번에 확인할 수 있다. Python 3.9 이상과 `pip install zstandard`가 필요하다.
@@ -351,4 +357,4 @@ python check_export.py <두 *_aligned 폴더가 든 폴더>
 
 | 날짜 | 내용 |
 |---|---|
-| 2026-12-01 | 첫 판. `sync.csv`(30 Hz 격자 대응표) 추가, `_aligned` 접미사 중복 수정, 6 slot 주기로 자르는 규칙(6.3절), 수동 정렬 offset을 slot 격자에 붙임 |
+| 2026-12-01 | 첫 판. `sync.csv`(30 Hz 격자 대응표) 추가, `_aligned` 접미사 중복 수정, 6 slot 주기로 자르는 규칙(6.3절), 수동 정렬 offset을 slot 격자에 붙임, 불완전한 카메라 `frame_map.csv`의 값 보존과 추정 행 표시(`egoFrameMapEstimated`) |

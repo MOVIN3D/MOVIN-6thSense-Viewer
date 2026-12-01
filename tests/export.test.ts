@@ -121,7 +121,12 @@ describe.skipIf(!have || !existsSync(pairEgo))('export of an aligned pair', () =
     const E = new EgoTake('ego_20260930_181915_1690CC', files as any);
     await E.open();
     const vsrc = src('video.mp4')!;
-    const link = { scale: 1, offsetSec: 0.25 }; // EGO started 0.25 s after TRACIN
+    // EGO started about 0.25 s after TRACIN; aligned as the app does it, with an EGO frame put on slot 300
+    const link = { scale: 1, offsetSec: 300 / 60 - E.time[E.nearestFrame(300 / 60 - 0.25)] };
+    // this EGO take's frame_map.csv lists only 1802 of its 2592 frames: the rest are estimated, at the real rate
+    expect(E.timeBasis).toBe('frame_map');
+    expect(E.estimated!.reduce((s, v) => s + v, 0)).toBe(E.frameCount - 1802);
+    expect(1 / E.period).toBeGreaterThan(30.03);
     const egoOnT = (f: number) => link.scale * E.time[f] + link.offsetSec;
     // In 5.00 s, Out 11.65 s, as the app works it out
     const r = pairRange({ slotCount: T.slotCount, slotSub: T.slots.sub, egoTime: E.time, egoPeriod: E.period, link, cut: [300 / 60, 699 / 60] })!;
@@ -154,6 +159,46 @@ describe.skipIf(!have || !existsSync(pairEgo))('export of an aligned pair', () =
     }
     expect(Number(rows[0][2])).toBe(0);
     expect(Number(rows[0][7])).toBeCloseTo(0, 6); // the first EGO frame sits on the first slot
+  }, 180000);
+});
+
+describe.skipIf(!have || !existsSync(pairEgo))('an EGO take whose frame_map.csv is incomplete', () => {
+  it('keeps the camera rows as they are, estimates the others in the same clock and marks them in the tag', async () => {
+    const src = (n: string) => (existsSync(join(tDir, n)) ? nodeSource(join(tDir, n)) : undefined);
+    const T = new TracinTake({ takeJson: src('take.json'), slots: src('slots.idx')!, chunks: src('chunks.idx')!, motion: src('motion.bin.zst') }, 'take_20261201-142750');
+    await T.open();
+    const files = new Map<string, File>();
+    for (const n of readdirSync(pairEgo)) files.set(n, new File([readFileSync(join(pairEgo, n))], n));
+    const E = new EgoTake('ego_20260930_181915_1690CC', files as any);
+    await E.open();
+    const camera = readFileSync(join(pairEgo, 'frame_map.csv'), 'utf8').trim().split(/\r?\n/).slice(1); // 1802 rows
+    // frames 1780..1830 cross the end of the camera's rows (1801 is its last)
+    const e0 = 1780, e1 = 1830, link = { scale: 1, offsetSec: 600 / 60 - E.time[e0] };
+    const out = new MemoryDir();
+    const names = await exportAlignedPair({ tracin: T, video: null, ego: E, egoFiles: files, link, slot: [600, 701], egoFrames: [e0, e1], out });
+    const eOut = (out as any).dirs.get(names[1]) as MemoryDir;
+    const rows = new TextDecoder().decode(eOut.files.get('frame_map.csv')!).trim().split('\n').slice(1).map((l) => l.split(','));
+    expect(rows.length).toBe(e1 - e0 + 1);
+    // the camera's own capture_seq and host_recv_us, untouched
+    for (let k = 0; k <= 1801 - e0; k++) {
+      const c = camera[e0 + k].split(',');
+      expect([rows[k][2], rows[k][3]]).toEqual([c[2], c[3]]);
+    }
+    // the estimated ones continue the sequence and stay on the camera's epoch clock at its frame rate
+    const lastSeq = Number(camera[1801].split(',')[2]), lastRecv = Number(camera[1801].split(',')[3]);
+    for (let k = 1802 - e0; k < rows.length; k++) {
+      const n = k - (1801 - e0);
+      expect(Number(rows[k][2])).toBe(lastSeq + n);
+      expect(Math.abs(Number(rows[k][3]) - (lastRecv + n * E.period * 1e6))).toBeLessThan(30000); // the last camera row jitters
+    }
+    const meta = JSON.parse(new TextDecoder().decode(eOut.files.get('metadata.json')!));
+    expect(meta.movin_alignment.egoFrameMapEstimated).toEqual([[1802 - e0, e1 - e0]]);
+    // opened again, the exported take says so
+    const back = new Map<string, File>();
+    for (const [n, b] of eOut.files) back.set(n, new File([b as unknown as BlobPart], n));
+    const B = new EgoTake(names[1], back as any);
+    await B.open();
+    expect(B.warnings.join(' ')).toContain(`${e1 - 1801} rows of frame_map.csv were estimated`);
   }, 180000);
 });
 

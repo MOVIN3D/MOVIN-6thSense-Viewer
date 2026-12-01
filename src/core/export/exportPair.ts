@@ -27,6 +27,25 @@ export interface AlignmentTag {
   offsetSec: number;
   source: { tracin: string; ego: string; tracinSlots: [number, number]; egoFrames: [number, number] };
   exportedAt: string;
+  /**
+   * Rows of the exported frame_map.csv (0-based, inclusive ranges) whose capture_seq and host_recv_us were
+   * estimated because the camera's frame_map.csv did not list those frames. Absent when there are none.
+   */
+  egoFrameMapEstimated?: [number, number][];
+}
+
+/** Inclusive index ranges of the set flags in flags[from..to], shifted to start at 0. */
+function flaggedRanges(flags: Uint8Array | null, from: number, to: number): [number, number][] {
+  const out: [number, number][] = [];
+  if (!flags) return out;
+  for (let i = from; i <= to; i++) {
+    if (!flags[i]) continue;
+    let j = i;
+    while (j + 1 <= to && flags[j + 1]) j++;
+    out.push([i - from, j - from]);
+    i = j;
+  }
+  return out;
 }
 
 const text = (s: string) => new TextEncoder().encode(s);
@@ -230,8 +249,11 @@ export async function exportAlignedPair(o: {
   const egoOnT = (f: number) => o.link.scale * E.time[f] + o.link.offsetSec;
   // offset between the exported takes: both start at their first kept frame
   const offsetSec = egoOnT(egoFrames[0]) - slot[0] * PT;
+  // frames the camera's frame_map.csv did not list: their rows are estimates, and the tag says which
+  const estimated = flaggedRanges(E.estimated, egoFrames[0], egoFrames[1]);
   const tag = (partner: string): AlignmentTag => ({ schema: 'movin.alignment/1', pair: `${T.name}|${E.name}|${slot[0]}|${egoFrames[0]}`, partner, offsetSec: +offsetSec.toFixed(6),
-    source: { tracin: T.name, ego: E.name, tracinSlots: slot, egoFrames }, exportedAt: new Date().toISOString() });
+    source: { tracin: T.name, ego: E.name, tracinSlots: slot, egoFrames }, exportedAt: new Date().toISOString(),
+    ...(estimated.length ? { egoFrameMapEstimated: estimated } : {}) });
   const tDir = await o.out.dir(tName), eDir = await o.out.dir(eName);
   const { videoBase } = await exportTracin(T, o.video, slot, tag(eName), tDir, (f) => o.onProgress?.(`TRACIN ${(f * 100).toFixed(0)}%`));
   const rows = await exportEgo(E, o.egoFiles, egoFrames, tag(tName), eDir, (f) => o.onProgress?.(`EGO ${(f * 100).toFixed(0)}%`));

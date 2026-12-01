@@ -141,6 +141,10 @@ export class Session {
       this.method = 'manual';
       this.confirmed = true;
       this.trim = !!this.trimRange;
+    } else {
+      // recorded together: start from the times the two devices wrote down (not confirmed: a person still checks it)
+      const rec = this.recordedOffset();
+      if (rec) { this.link = { scale: 1, offsetSec: rec.offsetSec }; this.method = 'clock'; this.t = Math.max(0, Math.round(rec.offsetSec * 60) / 60); }
     }
     this.setStatus('');
   }
@@ -612,6 +616,29 @@ export class Session {
     this.trim = false;
   }
 
+  /**
+   * Where the EGO take starts on the TRACIN time axis according to the clocks in the two takes. Only for a
+   * TRACIN take that started this EGO recording itself (capture.aux names the camera or the recording): the
+   * recording device set the camera's clock just before, so both takes carry times on one clock. TRACIN slot
+   * times are the sensor's frame times; EGO frame times are when the camera host received the frames, which
+   * is some tens of milliseconds after they were exposed, so EGO tends to come out slightly late.
+   */
+  recordedOffset(): { offsetSec: number; aux: any } | null {
+    const T = this.tracin, E = this.ego;
+    if (!T || !E || !E.hostEpochUs) return null;
+    const base = (n: string) => n.replace(/(_aligned|_trim)+$/i, '');
+    const aux = (T.meta?.capture?.aux as any[] | undefined)?.find((a) => (a?.id && E.deviceId && String(a.id).toUpperCase() === E.deviceId && (!a.rec_name || base(E.name) === a.rec_name)) || (a?.rec_name && a.rec_name === base(E.name)));
+    if (!aux || T.meta?.movin_alignment || E.metadata?.movin_alignment) return null; // a cut take no longer starts where its clocks say
+    const cs = E.clockSource();
+    if (cs !== 'client' && cs !== 'ntp') return null;
+    let i = 0;
+    while (i < T.slotCount && T.slots.frameTimeNs[i] === 0n) i++;
+    if (i >= T.slotCount) return null;
+    // EGO frame 0 minus TRACIN slot 0, both in epoch time; BigInt keeps the nanoseconds
+    const offsetSec = Number(BigInt(Math.round(E.hostEpochUs)) * 1000n - T.slots.frameTimeNs[i]) / 1e9 + i * PT;
+    if (offsetSec >= T.duration || offsetSec + E.duration <= 0) return null;
+    return { offsetSec, aux };
+  }
   /** Candidate: both takes start at the same instant. */
   useStartAligned() { const before = this.snapshot(); this.link = { scale: 1, offsetSec: 0 }; this.method = 'start'; this.confirmed = false; this.trim = false; this.commit(before); this.emit(); }
   /** Candidate from the clocks: EGO camera clock (frame_map.csv) vs the TRACIN recording device clock. */

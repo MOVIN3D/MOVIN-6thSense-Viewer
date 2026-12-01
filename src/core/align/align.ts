@@ -116,7 +116,7 @@ export interface AlignmentRecord {
   ego: { name: string; frameCount: number; timeBasis: string; periodSec: number };
   scale: number;
   offsetSec: number;
-  method: 'manual' | 'start' | 'none';
+  method: 'manual' | 'start' | 'clock' | 'none';
   confirmed: boolean;
   anchors: Anchor[];
   /** the part both takes cover, inclusive ranges; null when they do not overlap */

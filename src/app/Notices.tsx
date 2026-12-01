@@ -55,6 +55,7 @@ export function collectNotices(session: Session): Notice[] {
     const dLen = T.duration - E.duration;
     if (Math.abs(dLen) > 1) out.push({ level: 'info', text: `${dLen > 0 ? 'TRACIN' : 'EGO'} is ${span(dLen)} longer than ${dLen > 0 ? 'EGO' : 'TRACIN'}.` });
 
+    if (session.method === 'clock') out.push({ level: 'info', text: `Placed by the recorded clocks: EGO starts ${session.link.offsetSec.toFixed(2)} s after TRACIN. Check it on the pictures before confirming.` });
     const tr = session.trimRange;
     if (!tr) out.push({ level: 'error', text: 'With this shift the takes do not overlap. Nothing can be exported.' });
     if (session.confirmed && session.dirty) out.push({ level: 'warn', text: 'Alignment is confirmed but not exported yet.' });

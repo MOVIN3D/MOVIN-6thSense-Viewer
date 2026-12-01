@@ -75,7 +75,7 @@ export function App() {
   state.current = { lib, manual, current, kept };
   const entries = useMemo(() => pairTakes(lib, manual, 60, kept), [lib, manual, kept]);
   const [toast, setToast] = useState('');
-  const [layers, setLayers] = useState({ skeleton: true, contour: true, keypoints: true, points: true, character: false, ego: true });
+  const [layers, setLayers] = useState({ skeleton: true, contour: true, keypoints: true, points: false, character: false, ego: false });
   const [rotate, setRotate] = useState(false);
   // the layout is fixed at 1600 x 900 and scaled as a whole to the window
   const [scale, setScale] = useState(() => Math.min(window.innerWidth / 1600, window.innerHeight / 900));

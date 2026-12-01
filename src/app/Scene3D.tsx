@@ -254,7 +254,7 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
 
   return <div className="panel scene"><div className="panel-title"><b>3D</b>
     <span className="seg">
-      <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => setViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO</button>
-      <button className={viewMode === 'free' ? 'on' : ''} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free</button>
+      <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => setViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</button>
+      <button className={viewMode === 'free' ? 'on' : ''} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free view</button>
     </span>{slot >= 0 && !take.hasPose(slot) ? 'no pose' : ''}<span className="tools">{tools}</span></div><div className="scene-host" ref={host} /></div>;
 }

@@ -27,26 +27,39 @@ function HoldButton({ onStep, disabled, title, children }: { onStep: () => void;
  * confirm (which trims both takes to their common part), export.
  */
 export function AlignPanel({ session, notify }: { session: Session; notify: (m: string) => void }) {
-  if (!session.hasPair) return null;
-  const ego = session.ego!, off = session.link.offsetSec, frames = Math.round(off / ego.period);
-  const locked = session.confirmed;
-  const tr = session.trimRange;
-  const abs = Math.abs(off) >= 1 ? `${Math.abs(off).toFixed(2)} s` : `${Math.round(Math.abs(off) * 1000)} ms`;
-  const plain = frames === 0 ? 'EGO and TRACIN start together' : `EGO starts ${abs} ${off > 0 ? 'after' : 'before'} TRACIN`;
-
-  // Export writes the two takes, cut to their common part, as two take folders in the same formats as the
-  // originals (video copied without re-encoding). They open in this viewer already aligned.
-  const exportPair = async () => {
+  if (!session.tracin && !session.ego) return null;
+  const pickAndExport = async () => {
     const pickDir = (window as any).showDirectoryPicker as undefined | ((o?: any) => Promise<any>);
     if (!pickDir) { notify('This browser cannot write folders. Use the desktop app or Chrome / Edge.'); return; }
     try {
       const root = await pickDir({ mode: 'readwrite' });
       const names = await session.exportAligned(fsDir(root), (m) => notify(`Exporting… ${m}`));
-      notify(`Exported "${names[0]}" and "${names[1]}" to "${root.name}".`);
+      notify(`Exported ${names.map((n) => `"${n}"`).join(' and ')} to "${root.name}".`);
     } catch (e) {
       if ((e as Error).name !== 'AbortError') notify(`Export failed: ${(e as Error).message}`);
     }
   };
+  const len = session.exportSeconds;
+  if (!session.hasPair) {
+    // one take alone: nothing to align, only a part to cut out
+    return (
+      <div className="panel align">
+        <div className="panel-title"><b>Export</b></div>
+        <div className="plain">{session.hasCut ? `In / Out keeps ${len.toFixed(1)} s` : `Whole take, ${len.toFixed(1)} s · set In / Out to cut a part`}</div>
+        <button className="primary wide" disabled={!session.exportRange} onClick={pickAndExport} title="Writes the take, cut to In / Out, as a take folder in the same format. Video is copied without re-encoding">Export {len.toFixed(1)} s…</button>
+      </div>
+    );
+  }
+  const ego = session.ego!, off = session.link.offsetSec, frames = Math.round(off / ego.period);
+  const locked = session.confirmed;
+  const tr = session.exportRange;
+  const abs = Math.abs(off) >= 1 ? `${Math.abs(off).toFixed(2)} s` : `${Math.round(Math.abs(off) * 1000)} ms`;
+  const plain = frames === 0 ? 'EGO and TRACIN start together' : `EGO starts ${abs} ${off > 0 ? 'after' : 'before'} TRACIN`;
+
+  // Export writes the two takes, cut to their common part, as two take folders in the same formats as the
+  // originals (video copied without re-encoding). They open in this viewer already aligned.
+  const exportPair = pickAndExport;
+  const kept = session.hasCut ? 'In / Out' : 'common part';
 
   return (
     <div className={`panel align ${locked ? 'locked' : ''}`}>
@@ -62,7 +75,7 @@ export function AlignPanel({ session, notify }: { session: Session; notify: (m: 
         <HoldButton disabled={locked} onStep={() => session.stepEgoOnly(-1)} title="EGO starts one frame later — hold to repeat  ( ] )">▶</HoldButton>
       </div>
       {/* one line: what the number means in time, or what confirming did */}
-      <div className={`plain ${locked ? 'done' : ''}`}>{locked ? `${plain} · trimmed to ${tr ? (tr.t[1] - tr.t[0] + PT).toFixed(1) : '–'} s` : plain}</div>
+      <div className={`plain ${locked ? 'done' : ''}`}>{locked ? `${plain} · ${kept} ${tr ? len.toFixed(1) : '–'} s` : plain}</div>
       {!locked && <div className="minor">
         <button className="link" disabled={!session.canUndo} onClick={() => session.undo()} title="Ctrl+Z">Undo</button>
         <button className="link" disabled={off === 0} onClick={() => session.setOffset(0)}>Reset</button>
@@ -71,12 +84,12 @@ export function AlignPanel({ session, notify }: { session: Session; notify: (m: 
 
       {/* 2. confirm, 3. export */}
       {!locked ? (
-        <button className="primary wide" disabled={!tr} onClick={() => session.confirm(true)} title="Locks the offset and trims both takes to the part they share">
-          {tr ? `Confirm & trim to ${(tr.t[1] - tr.t[0] + PT).toFixed(1)} s` : 'The takes do not overlap'}
+        <button className="primary wide" disabled={!tr} onClick={() => session.confirm(true)} title="Locks the offset and trims both takes to the part they share (and to In / Out when set)">
+          {tr ? `Confirm & trim to ${len.toFixed(1)} s` : session.trimRange ? 'In / Out is outside the common part' : 'The takes do not overlap'}
         </button>
       ) : (
         <div className="actions">
-          <button className="primary" onClick={exportPair} title="Writes both takes, trimmed, as two take folders in the same formats. Video is copied without re-encoding">{session.dirty ? 'Export…' : 'Export again…'}</button>
+          <button className="primary" disabled={!tr} onClick={exportPair} title="Writes both takes, trimmed, as two take folders in the same formats. Video is copied without re-encoding">{session.dirty ? 'Export…' : 'Export again…'}</button>
           <button onClick={() => session.confirm(false)} title="Unlock to shift EGO again">Edit</button>
         </div>
       )}

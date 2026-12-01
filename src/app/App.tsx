@@ -180,6 +180,8 @@ export function App() {
         case 'End': session.seek((session.overlap?.[1] ?? session.range[1]) - PT); break;
         case 'BracketLeft': session.stepEgoOnly(big); break;
         case 'BracketRight': session.stepEgoOnly(-big); break;
+        case 'KeyI': if (!e.ctrlKey) { session.pause(); session.setIn(); } else used = false; break;
+        case 'KeyO': if (!e.ctrlKey) { session.pause(); session.setOut(); } else used = false; break;
         case 'KeyZ': if (e.ctrlKey) session.undo(); else used = false; break;
         case 'KeyY': if (e.ctrlKey) session.redo(); else used = false; break;
         default: used = false;
@@ -295,6 +297,17 @@ export function App() {
             <button onClick={() => session.step(1)} title="Next frame, both (→, Shift: 10 frames)">▶</button>
             <select value={session.rate} onChange={(e) => { session.rate = Number(e.target.value); session.seek(session.t); }}>{[0.1, 0.25, 0.5, 1, 2].map((r) => <option key={r} value={r}>{r}×</option>)}</select>
             <span className="time">{session.t.toFixed(2)} s</span>
+            {/* trim: the part Export writes, picked at the playhead or by dragging its edges on the timeline */}
+            <span className="trim">
+              <span className="muted">Trim</span>
+              <button onClick={() => session.setIn()} title="Start of the part to export, at the playhead (I)">In</button>
+              <span className="time">{session.cutIn != null ? `${session.cutIn.toFixed(2)} s` : 'start'}</span>
+              <span className="muted">–</span>
+              <span className="time">{session.cutOut != null ? `${session.cutOut.toFixed(2)} s` : 'end'}</span>
+              <button onClick={() => session.setOut()} title="End of the part to export, at the playhead; the frame shown is kept (O)">Out</button>
+              <button className="link" disabled={!session.hasCut} onClick={() => session.clearCut()} title="Export the whole take again">Clear</button>
+              <span className="shortcut"><kbd>I</kbd><kbd>O</kbd></span>
+            </span>
           </div>
           <Timeline session={session} version={version} />
         </main>

@@ -109,6 +109,7 @@ export class Session {
     this.undoStack = []; this.redoStack = [];
     this.dirty = false;
     this.t = 0; this.splitSlot = 0; this.splitEgo = 0; this.mode = 'linked';
+    this.cutIn = this.cutOut = null;
     this.focus = this.ego ? 'E' : 'T';
     // Two takes exported together by this viewer carry the same tag: they are already aligned.
     const a = this.tracin?.meta?.movin_alignment, b = this.ego?.metadata?.movin_alignment;
@@ -130,8 +131,10 @@ export class Session {
    * originals, video copied without re-encoding. Opening the two folders again gives an aligned pair.
    */
   async exportAligned(out: DirSink, onProgress: (m: string) => void): Promise<string[]> {
-    const tr = this.trimRange;
-    if (!this.hasPair || !tr) throw new Error('The takes do not overlap.');
+    if (!this.hasPair) return this.exportSingle(out, onProgress);
+    const r = this.exportRange;
+    if (!r) throw new Error(this.hasCut ? 'In / Out leaves nothing of the common part.' : 'The takes do not overlap.');
+    const tr = { slot: r.slot!, ego: r.ego! };
     const T = this.tracin!, E = this.ego!;
     const tName = `${T.name}_aligned`, eName = `${E.name}_aligned`;
     // offset between the exported takes: both start at their first kept frame
@@ -144,6 +147,21 @@ export class Session {
     await exportEgo(E, this.egoFiles!, tr.ego, tag(tName), await out.dir(eName), (f) => onProgress(`EGO ${(f * 100).toFixed(0)}%`));
     this.dirty = false;
     return [tName, eName];
+  }
+  /** One take alone, cut to In/Out, written as `<name>_trim` in its own format. */
+  private async exportSingle(out: DirSink, onProgress: (m: string) => void): Promise<string[]> {
+    const r = this.exportRange;
+    if (!r) throw new Error('Nothing to export.');
+    if (this.tracin) {
+      const T = this.tracin, name = `${T.name}_trim`;
+      const vf = this.tracinFiles?.get('video.mp4');
+      const video = vf && this.tracinVideo ? { src: fileSource(vf), index: this.tracinVideo } : null;
+      await exportTracin(T, video, r.slot!, null, await out.dir(name), (f) => onProgress(`TRACIN ${(f * 100).toFixed(0)}%`));
+      return [name];
+    }
+    const E = this.ego!, name = `${E.name}_trim`;
+    await exportEgo(E, this.egoFiles!, r.ego!, null, await out.dir(name), (f) => onProgress(`EGO ${(f * 100).toFixed(0)}%`));
+    return [name];
   }
   /** Close one side (used when the selected entry has no take of that kind). */
   drop(kind: 'tracin' | 'ego') { if (kind === 'tracin') { this.closeTracin(); this.tracinFiles = null; } else { this.closeEgo(); this.egoFiles = null; } this.afterOpen(); }
@@ -168,15 +186,65 @@ export class Session {
    * The common part on the TRACIN slot grid: first and last slot that have an EGO frame, and the EGO
    * frames nearest to them. Both sides then cover the same time span.
    */
-  get trimRange(): { slot: [number, number]; ego: [number, number]; t: [number, number] } | null {
+  get trimRange(): { slot: [number, number]; ego: [number, number]; t: [number, number] } | null { return this.pairRange(null); }
+  private pairRange(cut: [number, number] | null): { slot: [number, number]; ego: [number, number]; t: [number, number] } | null {
     const ov = this.overlap;
     if (!ov) return null;
     let s0 = Math.ceil(ov[0] / PT - 1e-9), s1 = Math.min(this.tracin!.slotCount - 1, Math.floor(ov[1] / PT + 1e-9));
+    if (cut) { s0 = Math.max(s0, Math.round(cut[0] / PT)); s1 = Math.min(s1, Math.round(cut[1] / PT)); }
     while (s0 <= s1 && this.ego!.nearestFrame(this.egoTimeAt(s0 * PT)) < 0) s0++;
     while (s1 >= s0 && this.ego!.nearestFrame(this.egoTimeAt(s1 * PT)) < 0) s1--;
     if (s1 <= s0) return null;
     return { slot: [s0, s1], ego: [this.ego!.nearestFrame(this.egoTimeAt(s0 * PT)), this.ego!.nearestFrame(this.egoTimeAt(s1 * PT))], t: [s0 * PT, s1 * PT] };
   }
+
+  // ---- trim (In / Out) ----
+  // A part of the session picked by hand, independent of the alignment. It is kept in session time, which
+  // is the TRACIN time axis when TRACIN is open, so shifting EGO does not move it. Export writes only this part.
+  cutIn: number | null = null;
+  cutOut: number | null = null;
+  /** In at the playhead; an Out before it is dropped. */
+  setIn(t = this.t) { this.cutIn = this.snap(t); if (this.cutOut != null && this.cutOut <= this.cutIn) this.cutOut = null; this.emit(); }
+  /** Out at the playhead (the frame shown is kept); an In after it is dropped. */
+  setOut(t = this.t) { this.cutOut = this.snap(t); if (this.cutIn != null && this.cutIn >= this.cutOut) this.cutIn = null; this.emit(); }
+  clearCut() { this.cutIn = this.cutOut = null; this.emit(); }
+  get hasCut() { return this.cutIn != null || this.cutOut != null; }
+  private snap(t: number) {
+    const [a, b] = this.range;
+    const v = Math.max(a, Math.min(b, t));
+    if (this.tracin) return Math.round(v / PT) * PT;
+    const E = this.ego; if (!E) return v;
+    const f = E.nearestFrame(v); return f < 0 ? v : E.time[f];
+  }
+  /** The hand-picked part as [in, out] in session time; open ends run to the take ends. */
+  get cut(): [number, number] | null { return this.hasCut ? [this.cutIn ?? -Infinity, this.cutOut ?? Infinity] : null; }
+  /**
+   * What Export writes. A pair: the common part, cut to In/Out. One take alone: that take cut to In/Out.
+   * `t` is in session time and inclusive of the last frame's start.
+   */
+  get exportRange(): { slot: [number, number] | null; ego: [number, number] | null; t: [number, number] } | null {
+    const cut = this.cut;
+    if (this.hasPair) { const r = this.pairRange(cut); return r && { slot: r.slot, ego: r.ego, t: r.t }; }
+    if (this.tracin) {
+      const n = this.tracin.slotCount;
+      const s0 = Math.max(0, cut ? Math.round(Math.max(0, cut[0]) / PT) : 0), s1 = Math.min(n - 1, cut && Number.isFinite(cut[1]) ? Math.round(cut[1] / PT) : n - 1);
+      return s1 > s0 ? { slot: [s0, s1], ego: null, t: [s0 * PT, s1 * PT] } : null;
+    }
+    if (this.ego) {
+      const E = this.ego;
+      let f0 = 0, f1 = E.frameCount - 1;
+      if (cut) { while (f0 < f1 && E.time[f0] < cut[0] - 1e-6) f0++; while (f1 > f0 && E.time[f1] > cut[1] + 1e-6) f1--; }
+      return f1 > f0 ? { slot: null, ego: [f0, f1], t: [E.time[f0], E.time[f1]] } : null;
+    }
+    return null;
+  }
+  /** Length of what Export writes, in seconds (the last frame counted whole). */
+  get exportSeconds(): number {
+    const r = this.exportRange;
+    if (!r) return 0;
+    return r.t[1] - r.t[0] + (this.tracin ? PT : this.ego!.period);
+  }
+
   /** [start, end] of the session in session time (the common part when trimmed) */
   get range(): [number, number] {
     const tr = this.trim ? this.trimRange : null;

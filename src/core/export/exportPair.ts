@@ -32,7 +32,7 @@ export interface AlignmentTag {
 const text = (s: string) => new TextEncoder().encode(s);
 async function writeFile(dir: DirSink, name: string, data: Uint8Array) { const f = await dir.file(name); await f.write(data); await f.close(); }
 
-export async function exportTracin(take: TracinTake, video: { src: ByteSource; index: VideoIndex } | null, range: [number, number], tag: AlignmentTag, out: DirSink, onProgress?: (f: number) => void) {
+export async function exportTracin(take: TracinTake, video: { src: ByteSource; index: VideoIndex } | null, range: [number, number], tag: AlignmentTag | null, out: DirSink, onProgress?: (f: number) => void) {
   const [s0, s1] = range, S = take.slots, n = s1 - s0 + 1;
   const sweep0 = S.sweepId[s0], sweep1 = S.sweepId[s1];
 
@@ -123,11 +123,11 @@ export async function exportTracin(take: TracinTake, video: { src: ByteSource; i
   } else if (!video || firstSample < 0) meta.video = null;
   meta.gaps = []; meta.missing = undefined;
   if (meta.files) meta.files = undefined;
-  meta.movin_alignment = tag;
+  if (tag) meta.movin_alignment = tag; else delete meta.movin_alignment; // a single-take trim is no longer half of a pair
   await writeFile(out, 'take.json', text(JSON.stringify(meta, null, 2)));
 }
 
-export async function exportEgo(take: EgoTake, files: Map<string, File>, range: [number, number], tag: AlignmentTag, out: DirSink, onProgress?: (f: number) => void) {
+export async function exportEgo(take: EgoTake, files: Map<string, File>, range: [number, number], tag: AlignmentTag | null, out: DirSink, onProgress?: (f: number) => void) {
   const [f0, f1] = range;
   const segs = take.segments;
   const loc = (g: number) => { let k = segs.length - 1; while (k > 0 && segs[k].first > g) k--; return { k, local: g - segs[k].first }; };
@@ -165,7 +165,7 @@ export async function exportEgo(take: EgoTake, files: Map<string, File>, range: 
   meta.duration_s = +(take.time[f1] - take.time[f0] + take.period).toFixed(3);
   meta.capture_span_s = +(take.time[f1] - take.time[f0]).toFixed(3);
   if (meta.live_encode) meta.live_encode = { ...meta.live_encode, segments: outNames.map((file, p) => ({ file, frames: plan[p].to - plan[p].from + 1 })), segment_count: outNames.length, frame_map_rows: n };
-  meta.movin_alignment = tag;
+  if (tag) meta.movin_alignment = tag; else delete meta.movin_alignment; // a single-take trim is no longer half of a pair
   await writeFile(out, 'metadata.json', text(JSON.stringify(meta, null, 2)));
   if (take.encodeGaps) {
     const g = JSON.parse(JSON.stringify(take.encodeGaps));

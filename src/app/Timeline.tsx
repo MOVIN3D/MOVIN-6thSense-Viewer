@@ -11,8 +11,9 @@ const LANE_H = 11, GAP = 3, GROUP_GAP = 5, LEFT = 124, INDENT = 62;
 
 export function Timeline({ session, version }: { session: Session; version: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const drag = useRef<false | 'seek' | { x: number; offset: number; span: number }>(false);
+  const drag = useRef<false | 'seek' | 'in' | 'out' | { x: number; offset: number; span: number }>(false);
   const egoLane = useRef({ y0: -1, y1: -1 });
+  const cutX = useRef<{ in: number | null; out: number | null }>({ in: null, out: null });
 
   useEffect(() => {
     const cv = ref.current!;
@@ -86,6 +87,18 @@ export function Timeline({ session, version }: { session: Session; version: numb
         y += LANE_H + GAP;
       }
     }
+    // trim: outside In / Out is dimmed, the edges are handles that can be dragged
+    if (session.hasCut) {
+      const xi = session.cutIn != null ? X(session.cutIn) : LEFT, xo = session.cutOut != null ? X(session.cutOut + (T ? PT : E ? E.period : 0)) : w - 8;
+      ctx.fillStyle = 'rgba(10,12,16,0.62)';
+      if (xi > LEFT) ctx.fillRect(LEFT, 0, xi - LEFT, h - 16);
+      if (xo < w - 8) ctx.fillRect(xo, 0, w - 8 - xo, h - 16);
+      ctx.fillStyle = '#facc15';
+      const edge = (x: number, dir: 1 | -1) => { ctx.fillRect(x - 1, 0, 2, h - 16); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 7 * dir, 0); ctx.lineTo(x, 8); ctx.fill(); };
+      if (session.cutIn != null) edge(xi, 1);
+      if (session.cutOut != null) edge(xo, -1);
+    }
+    cutX.current = { in: session.cutIn != null ? X(session.cutIn) : null, out: session.cutOut != null ? X(session.cutOut + (T ? PT : E ? E.period : 0)) : null };
     // ruler
     ctx.fillStyle = '#5b6270';
     const span = b - a, stepT = [0.1, 0.5, 1, 2, 5, 10, 30, 60, 300, 600].find((s) => span / s <= 12) ?? 1800;
@@ -96,17 +109,23 @@ export function Timeline({ session, version }: { session: Session; version: numb
     else line(session.t, '#f8fafc');
   }, [session, version]);
 
-  const seekAt = (e: React.MouseEvent) => {
-    if (session.mode === 'split') return;
+  const timeAt = (e: React.MouseEvent) => {
     const cv = ref.current!, r = cv.getBoundingClientRect();
     const k = r.width / cv.clientWidth; // the app is drawn scaled: convert screen px to layout px
     const [a, b] = session.range;
+    return a + (((e.clientX - r.left) / k - LEFT) / (cv.clientWidth - LEFT - 8)) * (b - a);
+  };
+  const seekAt = (e: React.MouseEvent) => {
+    if (session.mode === 'split') return;
     session.pause();
-    session.seek(a + (((e.clientX - r.left) / k - LEFT) / (cv.clientWidth - LEFT - 8)) * (b - a));
+    session.seek(timeAt(e));
   };
   // Dragging the EGO bar moves the EGO take against TRACIN in whole EGO frames (coarse placement).
   const down = (e: React.MouseEvent) => {
-    const cv = ref.current!, r = cv.getBoundingClientRect(), k = r.width / cv.clientWidth, y = (e.clientY - r.top) / k;
+    const cv = ref.current!, r = cv.getBoundingClientRect(), k = r.width / cv.clientWidth, x = (e.clientX - r.left) / k, y = (e.clientY - r.top) / k;
+    // the In / Out edges are grabbed anywhere along their height
+    const near = (v: number | null) => v != null && Math.abs(x - v) <= 5;
+    if (near(cutX.current.in) || near(cutX.current.out)) { session.pause(); drag.current = near(cutX.current.in) ? 'in' : 'out'; return; }
     if (session.hasPair && y >= egoLane.current.y0 && y <= egoLane.current.y1) {
       session.pause();
       const [a, b] = session.range;
@@ -116,6 +135,12 @@ export function Timeline({ session, version }: { session: Session; version: numb
   const move = (e: React.MouseEvent) => {
     const d = drag.current;
     if (d === 'seek') seekAt(e);
+    else if (d === 'in' || d === 'out') {
+      // one frame is the shortest part; dragging an edge past the other one stops there
+      const step = session.tracin ? PT : session.ego?.period ?? 0;
+      if (d === 'in') { session.setIn(Math.min(timeAt(e), (session.cutOut ?? Infinity) - step)); session.seek(session.cutIn!); }
+      else { session.setOut(Math.max(timeAt(e) - step, (session.cutIn ?? -Infinity) + step)); session.seek(session.cutOut!); }
+    }
     else if (d) {
       const p = session.ego!.period * session.link.scale;
       const want = d.offset + Math.round(((e.clientX - d.x) * d.span) / p) * p;

@@ -6,7 +6,7 @@ import { ByteSource } from '../src/core/io';
 import { indexMp4 } from '../src/core/media/mp4';
 import { BONE, TracinTake, presenceCounts } from '../src/core/tracin/take';
 
-const dir = process.env.TRACIN_SAMPLE ?? join(__dirname, '..', 'sample-data', 'tracin_20261130-195051');
+const dir = process.env.TRACIN_SAMPLE ?? join(__dirname, '..', 'sample-data', 'T1_office_box', 'take_20261201-142750');
 const have = existsSync(join(dir, 'slots.idx'));
 
 function nodeSource(path: string): ByteSource {

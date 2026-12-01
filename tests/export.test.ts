@@ -22,7 +22,7 @@ describe('zstd raw frame', () => {
   });
 });
 
-const tDir = process.env.TRACIN_SAMPLE ?? join(__dirname, '..', 'sample-data', 'tracin_20261130-195051');
+const tDir = process.env.TRACIN_SAMPLE ?? join(__dirname, '..', 'sample-data', 'T1_office_box', 'take_20261201-142750');
 const eDir = join(__dirname, '..', 'sample-data', 'ego', 'ego_20260930_181707_1690CC');
 const have = existsSync(join(tDir, 'slots.idx')) && existsSync(eDir);
 

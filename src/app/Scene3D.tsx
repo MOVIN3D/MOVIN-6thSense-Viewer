@@ -9,7 +9,7 @@ import { Character, makeCharacter, poseCharacter } from './character';
 const CLIP_NEAR = 1.0;
 
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
-export function Scene3D({ session, slot, showPoints, showCharacter, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; showPoints: boolean; showCharacter: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
+export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   const frustum = useRef<{ group: THREE.Group; planes: THREE.Mesh[] } | null>(null);
   const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; render: () => void } | null>(null);
@@ -189,7 +189,8 @@ export function Scene3D({ session, slot, showPoints, showCharacter, egoCanvas, e
     // estimated EGO camera pose from the head
     const fz = frustum.current;
     if (fz) {
-      fz.group.visible = has && !!egoCanvas && egoFrame >= 0;
+      fz.group.visible = showEgo && has && !!egoCanvas && egoFrame >= 0;
+      if (!fz.group.visible) shown.current.tick = -1; // pictures are not updated while hidden: refresh when shown again
       if (has) {
         const j = take.jointsAt(slot), R = take.headRot.subarray(slot * 9, slot * 9 + 9);
         const V = (b: number) => new THREE.Vector3(j[b * 3], j[b * 3 + 1], j[b * 3 + 2]);
@@ -247,7 +248,7 @@ export function Scene3D({ session, slot, showPoints, showCharacter, egoCanvas, e
       t.render();
     });
     return () => { cancelled = true; };
-  }, [take, slot, showPoints, showCharacter, ready, egoCanvas, egoFrame, egoTick, viewMode]);
+  }, [take, slot, showPoints, showCharacter, showEgo, ready, egoCanvas, egoFrame, egoTick, viewMode]);
 
   useEffect(() => { modeRef.current = viewMode; if (controlsRef.current) controlsRef.current.enabled = viewMode === 'free'; }, [viewMode, take]);
 

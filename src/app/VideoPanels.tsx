@@ -161,6 +161,10 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
   const crop = ego.eyeCrop, H = ego.height;
   const wL = crop.left[1] - crop.left[0], wR = crop.right[1] - crop.right[0];
   const req = useRef({ made: 0, drawn: 0 });
+  // The TRACIN slot changes twice per EGO frame. It is read when the picture is drawn, not watched: watching it
+  // decoded every EGO frame a second time, from the keyframe, and made playback stutter.
+  const slotNow = useRef(slot);
+  slotNow.current = slot;
 
   useEffect(() => {
     const mine = ++req.current.made;
@@ -196,14 +200,15 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
         drawHand(cl, rig, camOf(rotate ? 'right' : 'left'), hand, wL, H, rotate);
         drawHand(cr, rig, camOf(rotate ? 'left' : 'right'), hand, wR, H, rotate);
         const T = session.tracin;
-        if (takeFingers && T && T.boneOffsets && slot != null && T.hasPose(slot)) {
-          const sk = skeletonHandOnEgo(hand, T.rotAt(slot), T.boneOffsets);
+        const at = slotNow.current;
+        if (takeFingers && T && T.boneOffsets && at != null && T.hasPose(at)) {
+          const sk = skeletonHandOnEgo(hand, T.rotAt(at), T.boneOffsets);
           drawSkeletonHand(cl, rig, camOf(rotate ? 'right' : 'left'), sk, wL, H, rotate);
           drawSkeletonHand(cr, rig, camOf(rotate ? 'left' : 'right'), sk, wR, H, rotate);
         }
       }
     })();
-  }, [session, frame, rotate, hands, slot, takeFingers, session.tracin?.shown]);
+  }, [session, frame, rotate, hands, takeFingers, session.tracin?.shown]);
 
   const w = frame >= 0 ? ego.where(frame) : null;
   const tip = w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : '';

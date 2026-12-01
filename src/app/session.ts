@@ -283,7 +283,9 @@ export class Session {
     const T = this.tracin;
     if (!T) return;
     const p = this.usePolished ? this.polishShown : null;
-    T.shown = p ? { rot: p.rot, joints: p.joints } : null;
+    // keep the same object while nothing changed: the views redraw (and decode again) when it is a new one
+    if (!p) T.shown = null;
+    else if (T.shown?.rot !== p.rot) T.shown = { rot: p.rot, joints: p.joints };
   }
   /**
    * Write the TRACIN take with the polished fingers as a take folder of its own. The whole take is written,

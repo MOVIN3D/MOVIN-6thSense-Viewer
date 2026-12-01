@@ -1,14 +1,17 @@
 // The MOVIN character (MOVINman V3 Puppet) driven by the TRACIN motion.
 //
-// The rig has the same joint names as the 55 MOVIN bones and its rest pose has every joint frame aligned
-// with the world (fingers aside), like the skeleton the motion is written for. So the motion goes on
-// unchanged: Hips gets its world position and rotation, every other joint its rotation relative to the
-// parent, and the joint offsets are replaced by the take's skeleton offsets, so the character takes the
-// recorded person's proportions and its joints sit exactly on the drawn skeleton.
+// The rig has the same joint names as the 55 MOVIN bones. The motion is written for a rest pose in which
+// every joint frame is aligned with the world; the rig's rest pose is the same T-pose, but some joints (the
+// first finger joints, the thumbs) have a rest rotation of their own, and the mesh is bound to those frames.
+// So each joint gets the motion's rotation with the rig's rest rotation carried along:
+//   world = W(motion) · Rrest(joint), i.e. local = Rrest(parent)⁻¹ · q(motion) · Rrest(joint)
+// and its offset, the take's skeleton offset seen from the rig's parent frame: Rrest(parent)⁻¹ · offset.
+// The character then takes the recorded person's proportions, its joints sit exactly on the drawn
+// skeleton, and every part of the mesh turns with its joint.
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { BONE_COUNT, BONE_NAMES, TracinTake } from '../core/tracin/take';
+import { BONE_COUNT, BONE_NAMES, PARENTS, TracinTake } from '../core/tracin/take';
 
 let template: Promise<THREE.Group> | null = null;
 
@@ -41,6 +44,8 @@ export interface Character {
   root: THREE.Object3D;
   /** rig joint of each MOVIN bone (index 0, Entity, has none) */
   bones: (THREE.Bone | null)[];
+  /** rest rotation of each joint relative to the rig root (identity where the rig has none) */
+  rest: THREE.Quaternion[];
 }
 
 export async function makeCharacter(): Promise<Character> {
@@ -53,7 +58,13 @@ export function characterFrom(root: THREE.Object3D): Character {
   root.traverse((o) => { if ((o as THREE.Bone).isBone) byName.set(o.name, o as THREE.Bone); });
   const bones = BONE_NAMES.map((n, b) => (b === 0 ? null : byName.get(n) ?? null));
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.frustumCulled = false; });
-  return { root, bones };
+  // rest rotations, read before the rig is first posed
+  const rest = bones.map((bone) => {
+    const q = new THREE.Quaternion();
+    for (let o: THREE.Object3D | null = bone; o && o !== root; o = o.parent) q.premultiply(o.quaternion);
+    return q;
+  });
+  return { root, bones, rest };
 }
 
 /** Puts the character in the pose of one slot. Returns false when the slot has no pose. */
@@ -64,7 +75,7 @@ export function poseCharacter(c: Character, take: TracinTake, slot: number, dz: 
   if (hips) {
     // Hips: world position (the FK result) and world rotation, brought into the space of its parent
     const p = new THREE.Vector3(j[3], j[4], j[5] + dz);
-    const q = new THREE.Quaternion().fromArray(rot, 4);
+    const q = new THREE.Quaternion().fromArray(rot, 4).multiply(c.rest[1]);
     const parent = hips.parent;
     if (parent) {
       parent.updateWorldMatrix(true, false);
@@ -76,11 +87,13 @@ export function poseCharacter(c: Character, take: TracinTake, slot: number, dz: 
     hips.position.copy(p);
     hips.quaternion.copy(q);
   }
+  const inv = new THREE.Quaternion();
   for (let b = 2; b < BONE_COUNT; b++) {
     const bone = c.bones[b];
     if (!bone) continue;
-    bone.quaternion.fromArray(rot, b * 4);
-    if (off) bone.position.fromArray(off, b * 3);
+    inv.copy(c.rest[PARENTS[b]]).invert();
+    bone.quaternion.fromArray(rot, b * 4).premultiply(inv).multiply(c.rest[b]);
+    if (off) bone.position.fromArray(off, b * 3).applyQuaternion(inv);
   }
   c.root.updateMatrixWorld(true);
   return true;

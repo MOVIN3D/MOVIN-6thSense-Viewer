@@ -35,6 +35,7 @@ describe('character rig', () => {
     const b = readFileSync(fbx);
     const rig = characterFrom(new FBXLoader().parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), ''));
     expect(rig.bones.slice(1).every(Boolean)).toBe(true); // all 54 joints found by name
+    const restPos = rig.bones.map((bone) => bone?.position.clone() ?? null);
 
     const src = (n: string) => (existsSync(join(dir, n)) ? nodeSource(join(dir, n)) : undefined);
     const take = new TracinTake({ takeJson: src('take.json'), slots: src('slots.idx')!, chunks: src('chunks.idx')!, motion: src('motion.bin.zst') }, 'sample');
@@ -56,5 +57,19 @@ describe('character rig', () => {
     expect(checked).toBeGreaterThan(40);
     // positions use the take's fixed offsets, FK uses each frame's; they agree to about a millimetre
     expect(worst).toBeLessThan(0.005);
+
+    // The mesh is bound to the rig's own joint frames: in those frames a joint's offset must point the way
+    // it does in the rig's rest pose (only its length may change), or the mesh of that part turns away from
+    // its joints. The thumbs and first finger joints have rest rotations of their own, so this catches a
+    // pose that drops them.
+    let worstDeg = 0, worstDir = '';
+    for (let k = 2; k < BONE_COUNT; k++) {
+      const a = rig.bones[k]!.position, r = restPos[k]!;
+      if (a.length() < 1e-4 || r.length() < 1e-4) continue;
+      const deg = THREE.MathUtils.radToDeg(a.angleTo(r));
+      if (deg > worstDeg) { worstDeg = deg; worstDir = BONE_NAMES[k]; }
+    }
+    console.log({ worstOffsetDirectionDeg: +worstDeg.toFixed(1), worstDir });
+    expect(worstDeg).toBeLessThan(15);
   });
 });

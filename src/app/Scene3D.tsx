@@ -7,6 +7,8 @@ import { Character, makeCharacter, poseCharacter } from './character';
 
 /** point cloud points nearer to the camera than this (metres) are hidden */
 const CLIP_NEAR = 1.0;
+/** how far the drawn EGO camera is tipped down from where the head faces, radians (the camera looks at the hands) */
+const MOUNT_PITCH = 0.6;
 
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
 export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
@@ -194,24 +196,16 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
       if (has) {
         const j = take.jointsAt(slot), R = take.headRot.subarray(slot * 9, slot * 9 + 9);
         const V = (b: number) => new THREE.Vector3(j[b * 3], j[b * 3 + 1], j[b * 3 + 2]);
-        // body forward = where the feet point (foot -> toe, both feet); the head axis closest to it is the head's forward
-        const bodyFwd = V(50).sub(V(49)).add(V(54).sub(V(53)));
-        bodyFwd.y = 0;
-        bodyFwd.normalize();
-        let fwd = bodyFwd.clone(), best = -1;
-        for (let k = 0; k < 3; k++) for (const s of [1, -1]) {
-          const a = new THREE.Vector3(R[k * 3] * s, R[k * 3 + 1] * s, R[k * 3 + 2] * s);
-          a.y = 0;
-          if (a.lengthSq() < 1e-6) continue;
-          a.normalize();
-          const d = a.dot(bodyFwd);
-          if (d > best) { best = d; fwd = a; }
-        }
-        const head = V(8), right = fwd.clone().cross(new THREE.Vector3(0, 1, 0)).normalize();
-        const look = fwd.clone().multiplyScalar(Math.cos(0.87)).add(new THREE.Vector3(0, -Math.sin(0.87), 0)); // about 50 degrees down
-        const pos = head.clone().add(new THREE.Vector3(0, 0.1, 0)).add(fwd.clone().multiplyScalar(0.1));
+        // The EGO camera is drawn fixed to the head: it turns, nods and tilts exactly as the Head bone does. The head's
+        // axes are its own right-handed frame (y up, z forward: the rest pose faces +z). Nothing else is used: no
+        // IMU, no guess from the feet. The mount itself is not calibrated, so the camera is put on the forehead and
+        // tipped down by MOUNT_PITCH towards the hands; that tilt is a constant of the drawing, not a measurement.
+        const Y = new THREE.Vector3(R[3], R[4], R[5]), Z = new THREE.Vector3(R[6], R[7], R[8]);
+        const look = Z.clone().multiplyScalar(Math.cos(MOUNT_PITCH)).addScaledVector(Y, -Math.sin(MOUNT_PITCH));
+        const up = Y.clone().multiplyScalar(Math.cos(MOUNT_PITCH)).addScaledVector(Z, Math.sin(MOUNT_PITCH));
+        const right = look.clone().cross(up);
+        const pos = V(8).addScaledVector(Y, 0.1).addScaledVector(Z, 0.1);
         pos.z += dz;
-        const up = right.clone().cross(look).normalize();
         fz.group.position.copy(pos);
         fz.group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, look.clone().negate()));
         if (fz.group.visible && shown.current.tick !== egoTick) {

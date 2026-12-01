@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decompress } from 'fzstd';
 import * as zlib from 'node:zlib';
 import { EgoTake } from '../src/core/ego/take';
-import { AlignmentTag, exportEgo, exportTracin } from '../src/core/export/exportPair';
-import { MemoryDir, zstdRawFrame } from '../src/core/export/write';
+import { AlignmentTag, exportAlignedPair, exportEgo, exportTracin, pairRange } from '../src/core/export/exportPair';
+import { DirSink, MemoryDir, zstdRawFrame } from '../src/core/export/write';
 import { ByteSource, memorySource } from '../src/core/io';
 import { indexMp4, keyframeBefore } from '../src/core/media/mp4';
 import { TracinTake } from '../src/core/tracin/take';
@@ -107,3 +107,64 @@ describe.skipIf(!have)('export of real takes, then reading them back', () => {
     }
   }, 60000);
 });
+
+// A whole pair, cut to an In/Out part, as the app writes it. EXPORT_OUT=<folder> writes it to disk
+// (for tools/check_export.py); otherwise it stays in memory.
+const pairEgo = join(tDir, '..', 'ego_20260930_181915_1690CC');
+describe.skipIf(!have || !existsSync(pairEgo))('export of an aligned pair', () => {
+  it('writes both takes, the tag and sync.csv', async () => {
+    const src = (n: string) => (existsSync(join(tDir, n)) ? nodeSource(join(tDir, n)) : undefined);
+    const T = new TracinTake({ takeJson: src('take.json'), slots: src('slots.idx')!, chunks: src('chunks.idx')!, motion: src('motion.bin.zst'), points: src('points.bin.zst'), overlay: src('overlay.bin.zst') }, 'take_20261201-142750');
+    await T.open();
+    const files = new Map<string, File>();
+    for (const n of readdirSync(pairEgo)) files.set(n, new File([readFileSync(join(pairEgo, n))], n));
+    const E = new EgoTake('ego_20260930_181915_1690CC', files as any);
+    await E.open();
+    const vsrc = src('video.mp4')!;
+    const link = { scale: 1, offsetSec: 0.25 }; // EGO started 0.25 s after TRACIN
+    const egoOnT = (f: number) => link.scale * E.time[f] + link.offsetSec;
+    // In 5.00 s, Out 11.65 s, as the app works it out
+    const r = pairRange({ slotCount: T.slotCount, slotSub: T.slots.sub, egoTime: E.time, egoPeriod: E.period, link, cut: [300 / 60, 699 / 60] })!;
+    const slot = r.slot, [e0, e1] = r.ego, n = slot[1] - slot[0] + 1;
+    expect(T.slots.sub[slot[0]]).toBe(0); // starts with a sweep
+    expect(n % 6).toBe(0); // whole 6-slot cycles
+    const out: DirSink = process.env.EXPORT_OUT ? diskDir(process.env.EXPORT_OUT) : new MemoryDir();
+    const names = await exportAlignedPair({ tracin: T, video: { src: vsrc, index: await indexMp4(vsrc) }, ego: E, egoFiles: files, link, slot, egoFrames: [e0, e1], out });
+    expect(names).toEqual(['take_20261201-142750_aligned', 'ego_20260930_181915_1690CC_aligned']);
+    if (!(out instanceof MemoryDir)) return;
+    const sub = (out as any).dirs as Map<string, MemoryDir>;
+    const tOut = sub.get(names[0])!, eOut = sub.get(names[1])!;
+    const sync = new TextDecoder().decode(tOut.files.get('sync.csv')!);
+    expect(sync).toBe(new TextDecoder().decode(eOut.files.get('sync.csv')!));
+    const head = sync.split('\n')[0];
+    expect(head).toBe('row,slot,ego_frame,segment,frame_in_segment,capture_seq,ego_t_s,dt_ms,has_pose,tracin_video_frame');
+    const rows = sync.trim().split('\n').slice(1).map((l) => l.split(','));
+    expect(rows.length).toBe(n / 2); // one row per two slots
+    let prev = -1;
+    for (const [k, c] of rows.entries()) {
+      expect(Number(c[0])).toBe(k);
+      expect(Number(c[1])).toBe(2 * k);
+      const f = Number(c[2]), t = Number(c[6]), dt = Number(c[7]);
+      expect(f - prev).toBeGreaterThanOrEqual(1); // forward, one frame per row (two when one is left out)
+      expect(f - prev).toBeLessThanOrEqual(prev < 0 ? 1 : 2);
+      prev = f;
+      expect(Math.abs(t - (egoOnT(e0 + f) - slot[0] / 60))).toBeLessThan(1e-6);
+      expect(Math.abs(dt - (t - 2 * k / 60) * 1000)).toBeLessThan(0.01);
+      expect(Math.abs(dt)).toBeLessThanOrEqual(E.period * 500 + 0.01); // within half an EGO frame
+    }
+    expect(Number(rows[0][2])).toBe(0);
+    expect(Number(rows[0][7])).toBeCloseTo(0, 6); // the first EGO frame sits on the first slot
+  }, 180000);
+});
+
+/** A folder on disk as an export destination. */
+function diskDir(path: string): DirSink {
+  mkdirSync(path, { recursive: true });
+  return {
+    async file(name) {
+      const p = join(path, name); writeFileSync(p, new Uint8Array(0));
+      return { write: async (d: Uint8Array) => appendFileSync(p, d), close: async () => {} };
+    },
+    async dir(name) { return diskDir(join(path, name)); },
+  };
+}

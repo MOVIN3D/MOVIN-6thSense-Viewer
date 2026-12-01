@@ -1,7 +1,7 @@
 // Session state outside React: sources, transport, the pair link and manual alignment (PLAN 3.6).
 import { AlignmentRecord, Anchor, PairLink, Pick, Solution, TimeBases, describeOffset, invertedAnchors, parseRecord, solve } from '../core/align/align';
 import { EgoTake } from '../core/ego/take';
-import { AlignmentTag, exportEgo, exportTracin } from '../core/export/exportPair';
+import { exportAlignedPair, exportEgo, exportTracin, pairRange } from '../core/export/exportPair';
 import { DirSink } from '../core/export/write';
 import { FolderFiles, fileSource } from '../core/io';
 import { FrameDecoder, TRACIN_COLOR } from '../core/media/decoder';
@@ -134,32 +134,24 @@ export class Session {
     if (!this.hasPair) return this.exportSingle(out, onProgress);
     const r = this.exportRange;
     if (!r) throw new Error(this.hasCut ? 'In / Out leaves nothing of the common part.' : 'The takes do not overlap.');
-    const tr = { slot: r.slot!, ego: r.ego! };
-    const T = this.tracin!, E = this.ego!;
-    const tName = `${T.name}_aligned`, eName = `${E.name}_aligned`;
-    // offset between the exported takes: both start at their first kept frame
-    const offsetSec = this.link.offsetSec + this.link.scale * E.time[tr.ego[0]] - tr.slot[0] * PT;
-    const tag = (partner: string): AlignmentTag => ({ schema: 'movin.alignment/1', pair: `${T.name}|${E.name}|${tr.slot[0]}|${tr.ego[0]}`, partner, offsetSec: +offsetSec.toFixed(6),
-      source: { tracin: T.name, ego: E.name, tracinSlots: tr.slot, egoFrames: tr.ego }, exportedAt: new Date().toISOString() });
     const vf = this.tracinFiles?.get('video.mp4');
     const video = vf && this.tracinVideo ? { src: fileSource(vf), index: this.tracinVideo } : null;
-    await exportTracin(T, video, tr.slot, tag(eName), await out.dir(tName), (f) => onProgress(`TRACIN ${(f * 100).toFixed(0)}%`));
-    await exportEgo(E, this.egoFiles!, tr.ego, tag(tName), await out.dir(eName), (f) => onProgress(`EGO ${(f * 100).toFixed(0)}%`));
+    const names = await exportAlignedPair({ tracin: this.tracin!, video, ego: this.ego!, egoFiles: this.egoFiles!, link: this.link, slot: r.slot!, egoFrames: r.ego!, out, onProgress });
     this.dirty = false;
-    return [tName, eName];
+    return names;
   }
   /** One take alone, cut to In/Out, written as `<name>_trim` in its own format. */
   private async exportSingle(out: DirSink, onProgress: (m: string) => void): Promise<string[]> {
     const r = this.exportRange;
     if (!r) throw new Error('Nothing to export.');
     if (this.tracin) {
-      const T = this.tracin, name = `${T.name}_trim`;
+      const T = this.tracin, name = `${T.name.replace(/(_aligned|_trim)+$/i, '')}_trim`;
       const vf = this.tracinFiles?.get('video.mp4');
       const video = vf && this.tracinVideo ? { src: fileSource(vf), index: this.tracinVideo } : null;
       await exportTracin(T, video, r.slot!, null, await out.dir(name), (f) => onProgress(`TRACIN ${(f * 100).toFixed(0)}%`));
       return [name];
     }
-    const E = this.ego!, name = `${E.name}_trim`;
+    const E = this.ego!, name = `${E.name.replace(/(_aligned|_trim)+$/i, '')}_trim`;
     await exportEgo(E, this.egoFiles!, r.ego!, null, await out.dir(name), (f) => onProgress(`EGO ${(f * 100).toFixed(0)}%`));
     return [name];
   }
@@ -188,14 +180,9 @@ export class Session {
    */
   get trimRange(): { slot: [number, number]; ego: [number, number]; t: [number, number] } | null { return this.pairRange(null); }
   private pairRange(cut: [number, number] | null): { slot: [number, number]; ego: [number, number]; t: [number, number] } | null {
-    const ov = this.overlap;
-    if (!ov) return null;
-    let s0 = Math.ceil(ov[0] / PT - 1e-9), s1 = Math.min(this.tracin!.slotCount - 1, Math.floor(ov[1] / PT + 1e-9));
-    if (cut) { s0 = Math.max(s0, Math.round(cut[0] / PT)); s1 = Math.min(s1, Math.round(cut[1] / PT)); }
-    while (s0 <= s1 && this.ego!.nearestFrame(this.egoTimeAt(s0 * PT)) < 0) s0++;
-    while (s1 >= s0 && this.ego!.nearestFrame(this.egoTimeAt(s1 * PT)) < 0) s1--;
-    if (s1 <= s0) return null;
-    return { slot: [s0, s1], ego: [this.ego!.nearestFrame(this.egoTimeAt(s0 * PT)), this.ego!.nearestFrame(this.egoTimeAt(s1 * PT))], t: [s0 * PT, s1 * PT] };
+    if (!this.hasPair) return null;
+    const r = pairRange({ slotCount: this.tracin!.slotCount, slotSub: this.tracin!.slots.sub, egoTime: this.ego!.time, egoPeriod: this.ego!.period, link: this.link, cut });
+    return r && { ...r, t: [r.slot[0] * PT, r.slot[1] * PT] };
   }
 
   // ---- trim (In / Out) ----
@@ -342,13 +329,30 @@ export class Session {
   /** Positive delta delays the EGO content (it appears later on the session timeline). */
   nudge(deltaSec: number) {
     if (!this.hasPair || this.confirmed) return; // a confirmed alignment is locked until "Edit alignment"
+    const off = this.onSlotGrid(this.link.offsetSec + deltaSec);
+    if (Math.abs(off - this.link.offsetSec) < 1e-9) return; // snapped back to where it was (a small drag): nothing to undo
     const before = this.snapshot();
-    this.link = { ...this.link, offsetSec: this.link.offsetSec + deltaSec };
+    this.link = { ...this.link, offsetSec: off };
     this.method = 'manual';
     this.confirmed = false; // any change drops the confirmation
     this.trim = false;
     this.commit(before);
     this.emit();
+  }
+  /**
+   * The offset moved so that the EGO frame nearest to the playhead starts exactly on a TRACIN slot. Manual
+   * alignment then always leaves EGO on the slot grid where it was judged (dt 0 there), whichever way it was
+   * moved: the step buttons, a step past either end of the EGO take, or dragging the EGO bar.
+   */
+  private onSlotGrid(off: number): number {
+    const E = this.ego!, s = this.link.scale, slotT = Math.round(this.t / PT) * PT;
+    const f = E.nearestFrame((slotT - off) / s);
+    // the playhead is inside the EGO take: its EGO frame goes onto the playhead's slot (as the step keys do)
+    if (f >= 0) return slotT - s * E.time[f];
+    // outside it: the nearest end of the EGO take goes onto its nearest slot
+    const end = (slotT - off) / s < E.time[0] ? 0 : E.frameCount - 1;
+    const tf = s * E.time[end] + off;
+    return off + Math.round(tf / PT) * PT - tf;
   }
   nudgeSlots(n: number) { this.nudge(n * PT); }
   nudgeEgoFrames(n: number) { if (this.ego) this.nudge(n * this.link.scale * this.ego.gapBefore(Math.max(1, this.view.egoFrame))); }

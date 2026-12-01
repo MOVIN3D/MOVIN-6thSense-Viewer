@@ -32,7 +32,8 @@ export interface AlignmentTag {
 const text = (s: string) => new TextEncoder().encode(s);
 async function writeFile(dir: DirSink, name: string, data: Uint8Array) { const f = await dir.file(name); await f.write(data); await f.close(); }
 
-export async function exportTracin(take: TracinTake, video: { src: ByteSource; index: VideoIndex } | null, range: [number, number], tag: AlignmentTag | null, out: DirSink, onProgress?: (f: number) => void) {
+/** Returns `videoBase`: the source video sample that became sample 0 of the written video.mp4. */
+export async function exportTracin(take: TracinTake, video: { src: ByteSource; index: VideoIndex } | null, range: [number, number], tag: AlignmentTag | null, out: DirSink, onProgress?: (f: number) => void): Promise<{ videoBase: number }> {
   const [s0, s1] = range, S = take.slots, n = s1 - s0 + 1;
   const sweep0 = S.sweepId[s0], sweep1 = S.sweepId[s1];
 
@@ -125,9 +126,11 @@ export async function exportTracin(take: TracinTake, video: { src: ByteSource; i
   if (meta.files) meta.files = undefined;
   if (tag) meta.movin_alignment = tag; else delete meta.movin_alignment; // a single-take trim is no longer half of a pair
   await writeFile(out, 'take.json', text(JSON.stringify(meta, null, 2)));
+  return { videoBase: base };
 }
 
-export async function exportEgo(take: EgoTake, files: Map<string, File>, range: [number, number], tag: AlignmentTag | null, out: DirSink, onProgress?: (f: number) => void) {
+/** Returns the frame_map.csv rows written, one per take frame f0..f1. */
+export async function exportEgo(take: EgoTake, files: Map<string, File>, range: [number, number], tag: AlignmentTag | null, out: DirSink, onProgress?: (f: number) => void): Promise<{ segment: number; frameInSegment: number; captureSeq: number }[]> {
   const [f0, f1] = range;
   const segs = take.segments;
   const loc = (g: number) => { let k = segs.length - 1; while (k > 0 && segs[k].first > g) k--; return { k, local: g - segs[k].first }; };
@@ -150,12 +153,14 @@ export async function exportEgo(take: EgoTake, files: Map<string, File>, range: 
   }
   // frame_map.csv: one row per frame of the take; frames a file holds before the take are simply not listed
   const rows = ['segment,frame_in_segment,capture_seq,host_recv_us'];
+  const written: { segment: number; frameInSegment: number; captureSeq: number }[] = [];
   for (let f = f0; f <= f1; f++) {
     const { k, local } = loc(take.sampleOf(f));
     const p = k - a.k;
     const seq = take.captureSeq ? take.captureSeq[f] : f - f0 + 1;
     const recv = take.hostRecvUs ? take.hostRecvUs[f] : Math.round(take.time[f] * 1e6);
     rows.push(`${p},${local - plan[p].from},${seq},${Math.round(recv)}`);
+    written.push({ segment: p, frameInSegment: local - plan[p].from, captureSeq: seq });
   }
   await writeFile(out, 'frame_map.csv', text(rows.join('\n') + '\n'));
 
@@ -178,4 +183,99 @@ export async function exportEgo(take: EgoTake, files: Map<string, File>, range: 
     const f = files.get(name);
     if (f) await writeFile(out, name, new Uint8Array(await f.arrayBuffer()));
   }
+  return written;
+}
+
+/**
+ * sync.csv: the pair on a 30 Hz grid. One row per two TRACIN slots: row k is slot 2k (and covers 2k + 1),
+ * and holds the EGO frame nearest to that slot's time. Read row by row, the pattern is exact: 2 slots and
+ * 1 EGO frame per row, a lidar sweep every 1.5 rows. The EGO camera runs a little faster than 30 fps
+ * (about 30.05), so every ~20 s one EGO frame is nearest to no row and is left out of the table (it stays
+ * in the video); a frame the camera dropped shows as the same EGO frame on two rows. dt_ms is the EGO
+ * frame time minus the slot time and never grows: it stays within half an EGO frame.
+ * `frames` are the exported EGO frames with their time on the exported TRACIN axis (slot k at k / 60 s).
+ * Written into both folders so that each is complete on its own.
+ */
+export function syncCsv(frames: { segment: number; frameInSegment: number; captureSeq: number; t: number }[], take: TracinTake, s0: number, s1: number, videoBase: number, hasVideo: boolean): string {
+  const S = take.slots, n = s1 - s0 + 1, PT = 1 / 60;
+  const out = ['row,slot,ego_frame,segment,frame_in_segment,capture_seq,ego_t_s,dt_ms,has_pose,tracin_video_frame'];
+  let j = 0;
+  for (let k = 0; 2 * k < n; k++) {
+    const slot = 2 * k, ts = slot * PT;
+    while (j + 1 < frames.length && Math.abs(frames[j + 1].t - ts) <= Math.abs(frames[j].t - ts)) j++;
+    const f = frames[j], i = s0 + slot, v = S.videoFrame[i];
+    const vf = hasVideo && v !== NO_VIDEO && v >= videoBase ? String(v - videoBase) : '';
+    out.push(`${k},${slot},${j},${f.segment},${f.frameInSegment},${f.captureSeq},${f.t.toFixed(6)},${((f.t - ts) * 1000).toFixed(3)},${take.hasPose(i) ? 1 : 0},${vf}`);
+  }
+  return out.join('\n') + '\n';
+}
+export async function writeText(dir: DirSink, name: string, s: string) { await writeFile(dir, name, text(s)); }
+
+/**
+ * Export of an aligned pair: both takes cut to [slot] / [egoFrames] (the common part, or In/Out inside it),
+ * written as `<tracin>_aligned` and `<ego>_aligned` in their own formats, each with the alignment tag and
+ * sync.csv. `link` maps EGO take time to TRACIN take time: t_T = scale * t_E + offsetSec.
+ */
+export async function exportAlignedPair(o: {
+  tracin: TracinTake; video: { src: ByteSource; index: VideoIndex } | null;
+  ego: EgoTake; egoFiles: Map<string, File>;
+  link: { scale: number; offsetSec: number };
+  slot: [number, number]; egoFrames: [number, number];
+  out: DirSink; onProgress?: (m: string) => void;
+}): Promise<[string, string]> {
+  const T = o.tracin, E = o.ego, PT = 1 / 60, { slot, egoFrames } = o;
+  // a pair exported before keeps one suffix when it is exported again
+  const base = (n: string) => n.replace(/(_aligned|_trim)+$/i, '');
+  const tName = `${base(T.name)}_aligned`, eName = `${base(E.name)}_aligned`;
+  const egoOnT = (f: number) => o.link.scale * E.time[f] + o.link.offsetSec;
+  // offset between the exported takes: both start at their first kept frame
+  const offsetSec = egoOnT(egoFrames[0]) - slot[0] * PT;
+  const tag = (partner: string): AlignmentTag => ({ schema: 'movin.alignment/1', pair: `${T.name}|${E.name}|${slot[0]}|${egoFrames[0]}`, partner, offsetSec: +offsetSec.toFixed(6),
+    source: { tracin: T.name, ego: E.name, tracinSlots: slot, egoFrames }, exportedAt: new Date().toISOString() });
+  const tDir = await o.out.dir(tName), eDir = await o.out.dir(eName);
+  const { videoBase } = await exportTracin(T, o.video, slot, tag(eName), tDir, (f) => o.onProgress?.(`TRACIN ${(f * 100).toFixed(0)}%`));
+  const rows = await exportEgo(E, o.egoFiles, egoFrames, tag(tName), eDir, (f) => o.onProgress?.(`EGO ${(f * 100).toFixed(0)}%`));
+  // which EGO frame goes with which TRACIN slot, so that a reader needs no time model of its own
+  const sync = syncCsv(rows.map((r, k) => ({ ...r, t: egoOnT(egoFrames[0] + k) - slot[0] * PT })), T, slot[0], slot[1], videoBase, !!o.video);
+  await writeText(tDir, 'sync.csv', sync);
+  await writeText(eDir, 'sync.csv', sync);
+  return [tName, eName];
+}
+
+/**
+ * The part of an aligned pair that is kept.
+ *
+ * Every frame stands for the time until the next one: TRACIN slot s for [s/60, (s+1)/60), EGO frame f for
+ * [t_f, t_f + period) on the TRACIN axis (t_f = scale * egoTime[f] + offsetSec).
+ * 1. The EGO frames that lie inside the TRACIN take (or inside In..Out), to within half a slot, and the slots
+ *    that cover the same span.
+ * 2. Then the start moves to the first slot that begins a lidar sweep (sub 0) and has an EGO frame on it (within
+ *    half a slot), and the length becomes a whole number of 6-slot cycles. So the part starts and ends with all
+ *    three streams together: camera every slot, lidar every 3, EGO every 2 (`bxxbxx` / `cxcxcx`).
+ * `cut` is [In, Out] in slot start times (Out's slot is kept); null for the whole take. `slotSub` is the sub
+ * (0..2) of every slot; without it step 2 is skipped.
+ */
+export function pairRange(o: { slotCount: number; slotSub?: ArrayLike<number>; egoTime: ArrayLike<number>; egoPeriod: number; link: { scale: number; offsetSec: number }; cut?: [number, number] | null }): { slot: [number, number]; ego: [number, number] } | null {
+  const PT = 1 / 60, h = PT / 2, n = o.slotCount, m = o.egoTime.length;
+  const on = (f: number) => o.link.scale * o.egoTime[f] + o.link.offsetSec;
+  const pe = o.link.scale * o.egoPeriod;
+  let lo = 0, hi = n * PT;
+  if (o.cut) { lo = Math.max(lo, o.cut[0]); hi = Math.min(hi, o.cut[1] + PT); }
+  let e0 = 0, e1 = m - 1;
+  while (e0 < m && on(e0) < lo - h) e0++;
+  while (e1 >= e0 && on(e1) + pe > hi + h) e1--;
+  if (e1 < e0) return null;
+  let s0 = Math.max(0, Math.round(on(e0) / PT)), s1 = Math.min(n - 1, Math.round((on(e1) + pe) / PT) - 1);
+  if (s1 <= s0) return null;
+  if (!o.slotSub) return { slot: [s0, s1], ego: [e0, e1] };
+  // nearest EGO frame to a time, searched forward from `from`
+  const nearest = (t: number, from: number) => { let f = from; while (f + 1 <= e1 && Math.abs(on(f + 1) - t) <= Math.abs(on(f) - t)) f++; return f; };
+  let f = e0;
+  for (;; s0++) {
+    if (s0 + 5 > s1) return null; // not even one 6-slot cycle left
+    f = nearest(s0 * PT, f);
+    if (o.slotSub[s0] === 0 && Math.abs(on(f) - s0 * PT) <= h + 1e-9) break;
+  }
+  s1 = s0 + 6 * Math.floor((s1 - s0 + 1) / 6) - 1;
+  return { slot: [s0, s1], ego: [f, nearest((s1 - 1) * PT, f)] };
 }

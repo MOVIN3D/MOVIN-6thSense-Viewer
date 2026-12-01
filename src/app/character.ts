@@ -11,21 +11,10 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { readBundled } from '../core/io';
 import { BONE_COUNT, BONE_NAMES, PARENTS, TracinTake } from '../core/tracin/take';
 
 let template: Promise<THREE.Group> | null = null;
-
-/** Bytes of a bundled file. XMLHttpRequest, because fetch() does not read file:// in the desktop app. */
-function readBundled(url: string): Promise<ArrayBuffer> {
-  return new Promise((res, rej) => {
-    const x = new XMLHttpRequest();
-    x.open('GET', url);
-    x.responseType = 'arraybuffer';
-    x.onload = () => (x.response && (x.status === 0 || x.status === 200) ? res(x.response) : rej(new Error(`cannot read ${url} (${x.status})`)));
-    x.onerror = () => rej(new Error(`cannot read ${url}`));
-    x.send();
-  });
-}
 
 /** Loads the rig once; the file is bundled with the app. */
 function loadTemplate(): Promise<THREE.Group> {

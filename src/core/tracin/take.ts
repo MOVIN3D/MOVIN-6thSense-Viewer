@@ -391,6 +391,11 @@ export class TracinTake {
   headRot!: Float32Array;
   /** per slot the rotations of Pose.rot (55 x 4), NaN when there is no pose */
   rot!: Float32Array;
+  /**
+   * When set, the views show these instead of what the take holds (same layout as `rot` and `joints`). Used to
+   * look at a polished motion; the take's own data, and what an export copies, are not touched.
+   */
+  shown: { rot: Float32Array; joints: Float32Array } | null = null;
   /** skeleton offsets of the take (55 x 3): those of the last pose, as the BVH export does; null without poses */
   boneOffsets: Float32Array | null = null;
   warnings: string[] = [];
@@ -518,8 +523,8 @@ export class TracinTake {
   }
 
   hasPose(slot: number) { return slot >= 0 && slot < this.slots.count && !Number.isNaN(this.joints[slot * 165]); }
-  rotAt(slot: number): Float32Array { return this.rot.subarray(slot * BONE_COUNT * 4, (slot + 1) * BONE_COUNT * 4); }
-  jointsAt(slot: number): Float32Array { return this.joints.subarray(slot * 165, slot * 165 + 165); }
+  rotAt(slot: number): Float32Array { return (this.shown?.rot ?? this.rot).subarray(slot * BONE_COUNT * 4, (slot + 1) * BONE_COUNT * 4); }
+  jointsAt(slot: number): Float32Array { return (this.shown?.joints ?? this.joints).subarray(slot * 165, slot * 165 + 165); }
 
   /** video sample index of a slot, or -1 when the slot has no video frame */
   videoSampleOf(slot: number, sampleCount: number): number {

@@ -3,6 +3,10 @@ import { AlignmentRecord, Anchor, PairLink, Pick, Solution, TimeBases, describeO
 import { EgoTake } from '../core/ego/take';
 import { exportAlignedPair, exportEgo, exportTracin, pairRange } from '../core/export/exportPair';
 import { DirSink } from '../core/export/write';
+import { StereoRig, rigFromCalibration } from '../core/hands/geometry';
+import type { HandModel } from '../core/hands/mediapipe';
+import { PolishResult, patchMotionPayload, polishFingers } from '../core/hands/polish';
+import { HandTrack, trackTake } from '../core/hands/tracker';
 import { FolderFiles, fileSource } from '../core/io';
 import { FrameDecoder, TRACIN_COLOR } from '../core/media/decoder';
 import { VideoIndex, indexMp4 } from '../core/media/mp4';
@@ -29,6 +33,22 @@ export class Session {
   tracinDecoder: FrameDecoder | null = null;
   ego: EgoTake | null = null;
   egoDecoder: FrameDecoder | null = null;
+  private egoColor: VideoColorSpaceInit | undefined;
+
+  // ---- hands (EGO hand tracking) ----
+  /** stereo calibration of the EGO take, null when the take has none */
+  rig: StereoRig | null = null;
+  /** the wearer's hands per EGO frame, once tracked */
+  hands: HandTrack | null = null;
+  /** progress of a running hand tracking, null when none runs */
+  handsBusy: { done: number; total: number } | null = null;
+  private handsStop = false;
+  private static handModel: Promise<HandModel> | null = null;
+  /** show (3D view, TRACIN overlay) the TRACIN fingers polished with the EGO hands instead of the take's own */
+  usePolished = false;
+  /** how the two sources are combined: 'blend' (per angle, over time; see core/hands/polish.ts) or 'swap' (EGO replaces TRACIN where it has the hand) */
+  polishMode: 'blend' | 'swap' = 'blend';
+  private polishCache: { hands: HandTrack; take: TracinTake; scale: number; offsetSec: number; mode: string; result: PolishResult } | null = null;
 
   link: PairLink = { scale: 1, offsetSec: 0 };
   anchors: Anchor[] = [];
@@ -57,7 +77,7 @@ export class Session {
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
   version = 0;
   getVersion = () => this.version;
-  private emit() { this.version++; for (const l of this.listeners) l(); }
+  private emit() { if (this.usePolished) this.applyPolish(); this.version++; for (const l of this.listeners) l(); }
   private setStatus(s: string) { this.status = s; this.emit(); }
 
   // ---- opening ----
@@ -96,12 +116,15 @@ export class Session {
     // unless told otherwise, which washes the picture out. Only the range is overridden.
     const full = take.metadata?.live_encode?.range?.coded === 'full';
     const cs: VideoColorSpaceInit | undefined = full ? { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: true } : undefined;
+    this.egoColor = cs;
+    this.rig = rigFromCalibration(take.calibration);
     if (await FrameDecoder.supported(take.segments[0].index)) this.egoDecoder = new FrameDecoder(take.segments, cs);
     else this.errors.push(`This PC cannot decode the EGO video codec (${take.segments[0].index.codec}).`);
     this.afterOpen();
   }
 
   private afterOpen() {
+    this.polishCache = null;
     this.link = { scale: 1, offsetSec: 0 };
     this.anchors = [];
     this.confirmed = false;
@@ -158,7 +181,139 @@ export class Session {
   /** Close one side (used when the selected entry has no take of that kind). */
   drop(kind: 'tracin' | 'ego') { if (kind === 'tracin') { this.closeTracin(); this.tracinFiles = null; } else { this.closeEgo(); this.egoFiles = null; } this.afterOpen(); }
   closeTracin() { this.pause(); this.tracinDecoder?.close(); this.tracinDecoder = null; this.tracinVideo = null; this.tracin = null; }
-  closeEgo() { this.pause(); this.egoDecoder?.close(); this.egoDecoder = null; this.ego = null; }
+  closeEgo() { this.pause(); this.stopHands(); this.egoDecoder?.close(); this.egoDecoder = null; this.ego = null; this.rig = null; this.hands = null; }
+
+  // ---- hands ----
+
+  /** EGO frames worth tracking: those inside the TRACIN take when a pair is open, otherwise all. */
+  get handsRange(): [number, number] | null {
+    const E = this.ego;
+    if (!E || !E.frameCount) return null;
+    let f0 = 0, f1 = E.frameCount - 1;
+    if (this.tracin) {
+      const end = this.tracin.duration;
+      while (f0 < f1 && this.sessionTimeOfEgo(E.time[f0]) < -E.period) f0++;
+      while (f1 > f0 && this.sessionTimeOfEgo(E.time[f1]) > end) f1--;
+    }
+    return [f0, f1];
+  }
+  /**
+   * Track the wearer's hands over the EGO take with the bundled hand model. `flip` is the viewer's
+   * "rotate 180°" (camera worn upside down). The result is kept in `hands`; a second run replaces it.
+   */
+  async trackHands(flip: boolean): Promise<string | null> {
+    const E = this.ego, rig = this.rig, range = this.handsRange;
+    if (!E || !this.egoDecoder || !range) return 'No EGO video to track.';
+    if (!rig) return 'This EGO take has no stereo calibration (calibration.json).';
+    if (this.handsBusy) return null;
+    this.handsStop = false;
+    this.handsBusy = { done: 0, total: range[1] - range[0] + 1 };
+    this.emit();
+    try {
+      Session.handModel ??= import('../core/hands/mediapipe').then((m) => m.loadMediaPipeHands());
+      const model = await Session.handModel;
+      let last = 0;
+      const track = await trackTake(E, rig, model, { flip }, this.egoColor, range[0], range[1], (done, total) => {
+        this.handsBusy = { done, total };
+        const now = performance.now();
+        if (now - last > 200) { last = now; this.emit(); }
+        return !this.handsStop && this.ego === E;
+      });
+      if (this.ego !== E) return null; // another take was opened meanwhile
+      this.hands = track;
+      this.applyPolish();
+      return null;
+    } catch (e) {
+      Session.handModel = null;
+      return `Hand tracking failed: ${(e as Error).message}`;
+    } finally { this.handsBusy = null; this.emit(); }
+  }
+  stopHands() { this.handsStop = true; }
+
+  /**
+   * The TRACIN fingers polished with the tracked EGO hands, for the alignment as it is now; null when there
+   * is no pair, no tracked hands or no skeleton. Worked out on first use and again when the alignment moves.
+   */
+  get polish(): PolishResult | null {
+    const T = this.tracin, E = this.ego, H = this.hands;
+    if (!T || !E || !H || !T.boneOffsets) return null;
+    const c = this.polishCache;
+    if (c && c.hands === H && c.take === T && c.scale === this.link.scale && c.offsetSec === this.link.offsetSec && c.mode === this.polishMode) return c.result;
+    const egoTime = new Float64Array(E.frameCount);
+    for (let f = 0; f < E.frameCount; f++) egoTime[f] = this.sessionTimeOfEgo(E.time[f]);
+    const result = polishFingers({ slotCount: T.slotCount, rot: T.rot, joints: T.joints, offsets: T.boneOffsets, egoTime, hands: H.frames }, { mode: this.polishMode });
+    this.polishCache = { hands: H, take: T, scale: this.link.scale, offsetSec: this.link.offsetSec, mode: this.polishMode, result };
+    return result;
+  }
+  private polishTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The polish for the screen. Working it out takes about half a second for a minute and a half of take, too
+   * long to do on every step while the alignment is being moved: when it is out of date this returns the
+   * last one (of the same takes and hands) and has a new one worked out a moment later, which then shows.
+   */
+  get polishShown(): PolishResult | null {
+    const T = this.tracin, H = this.hands, c = this.polishCache;
+    if (!T || !this.ego || !H || !T.boneOffsets) return null;
+    if (c && c.hands === H && c.take === T && c.scale === this.link.scale && c.offsetSec === this.link.offsetSec && c.mode === this.polishMode) return c.result;
+    this.polishTimer ??= setTimeout(() => { this.polishTimer = null; void this.polish; this.emit(); }, 250);
+    return c && c.hands === H && c.take === T && c.mode === this.polishMode ? c.result : null;
+  }
+  setUsePolished(v: boolean) { this.usePolished = v; this.applyPolish(); this.emit(); }
+  setPolishMode(m: 'blend' | 'swap') { this.polishMode = m; this.applyPolish(); this.emit(); }
+  /**
+   * How much of TRACIN's own finger movement the blend uses, as learned on this take: for the bend of the
+   * four knuckles, and for every other angle. Null when the fingers are swapped or nothing was learned.
+   */
+  get tracinShare(): { knuckleBend: number; others: number } | null {
+    const b = this.polishShown?.blend;
+    if (!b) return null;
+    let k = 0, nk = 0, o = 0, no = 0;
+    for (const side of ['left', 'right'] as const) for (let j = 0; j < 30; j++) {
+      if (!(b[side].frames > 0)) continue;
+      if (j % 6 === 0 && j >= 6) { k += b[side].gain[j]; nk++; } else { o += b[side].gain[j]; no++; }
+    }
+    return nk && no ? { knuckleBend: k / nk, others: o / no } : null;
+  }
+  /** Puts the polished motion in front of the views, or takes it away again. */
+  private applyPolish() {
+    const T = this.tracin;
+    if (!T) return;
+    const p = this.usePolished ? this.polishShown : null;
+    T.shown = p ? { rot: p.rot, joints: p.joints } : null;
+  }
+  /**
+   * Write the TRACIN take with the polished fingers as a take folder of its own. The whole take is written,
+   * in the same format; only the finger rotations of the slots where EGO saw the hand differ. A take that is
+   * half of an aligned pair keeps its alignment tag, so it opens with the same EGO take as before.
+   */
+  async exportPolished(out: DirSink, onProgress: (m: string) => void): Promise<string> {
+    const T = this.tracin, E = this.ego, H = this.hands, p = this.polish;
+    if (!T || !E || !H || !p) throw new Error('Track the hands of a TRACIN + EGO pair first.');
+    const aligned = /_aligned$/i.test(T.name);
+    let name = `${T.name.replace(/(_aligned|_trim)+$/i, '').replace(/(_polished)+$/i, '')}_polished${aligned ? '_aligned' : ''}`;
+    if (name === T.name) name += '_2'; // never the name of the take being read
+    const vf = this.tracinFiles?.get('video.mp4');
+    const video = vf && this.tracinVideo ? { src: fileSource(vf), index: this.tracinVideo } : null;
+    const sides = (slot: number) => (['left', 'right'] as const).filter((s) => p.weight[s][slot] > 0);
+    const dir = await out.dir(name);
+    await exportTracin(T, video, [0, T.slotCount - 1], T.meta?.movin_alignment ?? null, dir, (f) => onProgress(`TRACIN ${(f * 100).toFixed(0)}%`), {
+      payload: (slot, payload) => patchMotionPayload(payload, p.rot.subarray(slot * 220, slot * 220 + 220), sides(slot)),
+      flags: (slot) => (p.weight.left[slot] > 0 ? 16 : 0) | (p.weight.right[slot] > 0 ? 32 : 0),
+      meta: { movin_hand_polish: { schema: 'movin.hand_polish/1', source: T.name, ego: E.name, model: H.model, method: this.polishMode, offsetSec: +this.link.offsetSec.toFixed(6), stats: p.stats,
+        // blend: per hand, for each finger bone (thumb first, 3 per finger) and each of its two swing angles (bend, spread),
+        // how much of TRACIN's own movement was used and how well it had followed EGO on this take
+        ...(p.blend ? { tracin: { left: { gain: Array.from(p.blend.left.gain, (v) => +v.toFixed(2)), correlation: Array.from(p.blend.left.correlation, (v) => (Number.isFinite(v) ? +v.toFixed(2) : null)) }, right: { gain: Array.from(p.blend.right.gain, (v) => +v.toFixed(2)), correlation: Array.from(p.blend.right.correlation, (v) => (Number.isFinite(v) ? +v.toFixed(2) : null)) } } } : {}),
+        exportedAt: new Date().toISOString() } },
+    });
+    // which slots were changed and by how much, for whoever uses the take
+    const rows = ['slot,left_weight,right_weight'];
+    for (let k = 0; k < T.slotCount; k++) rows.push(`${k},${p.weight.left[k].toFixed(3)},${p.weight.right[k].toFixed(3)}`);
+    const w = await dir.file('hand_polish.csv'); await w.write(new TextEncoder().encode(rows.join('\n') + '\n')); await w.close();
+    // the 30 Hz table of an aligned pair still holds: the slots are the same
+    const sync = this.tracinFiles?.get('sync.csv');
+    if (sync) { const f = await dir.file('sync.csv'); await f.write(new Uint8Array(await sync.arrayBuffer())); await f.close(); }
+    return name;
+  }
 
   // ---- time ----
 

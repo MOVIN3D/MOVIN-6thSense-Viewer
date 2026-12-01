@@ -69,3 +69,15 @@ export class LRU<K, V> {
     this.map.clear();
   }
 }
+
+/** Bytes of a file bundled with the app. XMLHttpRequest, because fetch() does not read file:// in the desktop app. */
+export function readBundled(url: string): Promise<ArrayBuffer> {
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest();
+    x.open('GET', url);
+    x.responseType = 'arraybuffer';
+    x.onload = () => (x.response && (x.status === 0 || x.status === 200) ? res(x.response) : rej(new Error(`cannot read ${url} (${x.status})`)));
+    x.onerror = () => rej(new Error(`cannot read ${url}`));
+    x.send();
+  });
+}

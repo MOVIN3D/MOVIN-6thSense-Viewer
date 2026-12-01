@@ -4,6 +4,7 @@ import { FolderFiles, groupByFolder } from '../core/io';
 import { PairEntry, TakeRef, isAlignedExport, pairTakes, timeFromName } from '../core/pairing';
 import { FLAGS, presenceCounts } from '../core/tracin/take';
 import { AlignPanel } from './AlignPanel';
+import { HandsPanel } from './HandsPanel';
 import { Notices } from './Notices';
 import { Scene3D } from './Scene3D';
 import { Timeline } from './Timeline';
@@ -77,6 +78,8 @@ export function App() {
   const [toast, setToast] = useState('');
   const [layers, setLayers] = useState({ skeleton: true, contour: true, keypoints: true, points: false, character: false, ego: false });
   const [rotate, setRotate] = useState(false);
+  const [showHands, setShowHands] = useState(true);
+  const [takeFingers, setTakeFingers] = useState(false);
   // the layout is fixed at 1600 x 900 and scaled as a whole to the window
   const [scale, setScale] = useState(() => Math.min(window.innerWidth / 1600, window.innerHeight / 900));
   useEffect(() => {
@@ -270,7 +273,7 @@ export function App() {
                   <label><input type="checkbox" checked={layers.contour} onChange={() => setLayers({ ...layers, contour: !layers.contour })} />contour</label>
                   <label><input type="checkbox" checked={layers.keypoints} onChange={() => setLayers({ ...layers, keypoints: !layers.keypoints })} />keypoint</label>
                 </>} /> : <div className="panel" />}
-              {E ? <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn}
+              {E ? <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
                 tools={<label><input type="checkbox" checked={rotate} onChange={toggleRotate} />rotate 180°</label>} /> : <><div className="panel" /><div className="panel" /></>}
             </div>
             <div className="side">
@@ -296,6 +299,7 @@ export function App() {
                   <tr><th>Missing</th><td className={egoMissing ? 'warn' : ''}>frame {egoMissing ?? '–'}{E.metadata?.truncated ? ' · truncated' : ''}</td></tr>
                 </tbody></table>
               </div>}
+              {E && <HandsPanel session={session} flip={rotate} show={showHands} onShow={setShowHands} takeFingers={takeFingers} onTakeFingers={setTakeFingers} notify={notify} />}
               <Notices session={session} />
               <AlignPanel session={session} notify={notify} />
             </div>

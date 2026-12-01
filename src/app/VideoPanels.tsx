@@ -1,4 +1,8 @@
 import { ReactNode, useEffect, useRef } from 'react';
+import { Hand } from '../core/hands/fuse';
+import { StereoRig, inCam, projectFisheye } from '../core/hands/geometry';
+import { FINGER_BONE, fingersToLandmarks, retargetFingers } from '../core/hands/retarget';
+import { FrameHands } from '../core/hands/tracker';
 import { Overlay, PARENTS, isLeftBone, isRightBone } from '../core/tracin/take';
 import { Session } from './session';
 
@@ -96,8 +100,62 @@ export function TracinVideo({ session, slot, sample, layers, focused, onFocus, t
   );
 }
 
+/** The 21 hand landmarks as a skeleton: wrist to each finger base, then along each finger. */
+const HAND_LINKS: [number, number][] = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
+
+/**
+ * One tracked hand on one eye's picture. The lines are the fused 3D hand projected into that eye; the dots
+ * are where the hand model put the landmarks in that eye (absent when only the other eye saw the hand), so
+ * the distance between dots and line ends shows how well the two eyes agree.
+ */
+function drawHand(ctx: CanvasRenderingContext2D, rig: StereoRig, cam: 0 | 1, hand: Hand, w: number, h: number, rotate: boolean) {
+  const c = cam === 0 ? rig.cam0 : rig.cam1, p = new Float32Array(42), ok = new Uint8Array(21);
+  for (let i = 0; i < 21; i++) { const q = inCam(rig, cam, [hand.X[i * 3], hand.X[i * 3 + 1], hand.X[i * 3 + 2]]); ok[i] = projectFisheye(c, q[0], q[1], q[2], p, i * 2) ? 1 : 0; }
+  const X = (u: number) => (rotate ? w - 1 - u : u), Y = (v: number) => (rotate ? h - 1 - v : v);
+  const color = hand.side === 'left' ? LEFT_COLOR : RIGHT_COLOR;
+  ctx.strokeStyle = color; ctx.lineWidth = 4; ctx.globalAlpha = hand.stereo ? 1 : 0.55;
+  ctx.beginPath();
+  for (const [a, b] of HAND_LINKS) if (ok[a] && ok[b]) { ctx.moveTo(X(p[a * 2]), Y(p[a * 2 + 1])); ctx.lineTo(X(p[b * 2]), Y(p[b * 2 + 1])); }
+  ctx.stroke();
+  const seen = hand.px[cam];
+  if (seen) { ctx.fillStyle = '#ffffff'; for (let i = 0; i < 21; i++) { ctx.beginPath(); ctx.arc(X(seen[i * 2]), Y(seen[i * 2 + 1]), 5, 0, 7); ctx.fill(); } }
+  ctx.globalAlpha = 1;
+  if (ok[0]) {
+    ctx.fillStyle = color; ctx.font = '34px system-ui, sans-serif';
+    ctx.fillText(`${hand.side === 'left' ? 'L' : 'R'} ${(hand.depth * 100).toFixed(0)} cm${hand.stereo ? '' : ' (one eye)'}`, X(p[0]) + 14, Y(p[1]) + 40);
+  }
+}
+
+/**
+ * The finger pose the TRACIN motion has at this instant, drawn on an EGO picture: the skeleton's hand is laid
+ * on the tracked hand (same wrist, same palm orientation, scaled to the same palm size), so the only thing
+ * that differs from the tracked hand is how the fingers are bent. This is how the take's fingers, or the
+ * polished ones, can be judged against the picture without knowing where the camera sits on the head.
+ */
+function skeletonHandOnEgo(hand: Hand, rot: ArrayLike<number>, offsets: ArrayLike<number>): Float32Array {
+  const fit = retargetFingers(hand.X, hand.side, offsets), first = FINGER_BONE[hand.side];
+  const local = new Float32Array(60);
+  for (let f = 0; f < 5; f++) for (let k = 0; k < 3; k++) for (let c = 0; c < 4; c++) local[(f * 3 + k) * 4 + c] = rot[(first[f] + k) * 4 + c];
+  const lm = fingersToLandmarks(local, fit.hand, hand.side, offsets);
+  // palm size: mean distance from the wrist to the four knuckles, tracked against skeleton
+  let a = 0, b = 0;
+  for (const i of [5, 9, 13, 17]) { a += Math.hypot(hand.X[i * 3] - hand.X[0], hand.X[i * 3 + 1] - hand.X[1], hand.X[i * 3 + 2] - hand.X[2]); b += Math.hypot(lm[i * 3], lm[i * 3 + 1], lm[i * 3 + 2]); }
+  const s = b > 0 ? a / b : 1;
+  for (let i = 0; i < 21; i++) for (let c = 0; c < 3; c++) lm[i * 3 + c] = lm[i * 3 + c] * s + hand.X[c];
+  return lm;
+}
+function drawSkeletonHand(ctx: CanvasRenderingContext2D, rig: StereoRig, cam: 0 | 1, X: Float32Array, w: number, h: number, rotate: boolean) {
+  const c = cam === 0 ? rig.cam0 : rig.cam1, p = new Float32Array(42), ok = new Uint8Array(21);
+  for (let i = 0; i < 21; i++) { const q = inCam(rig, cam, [X[i * 3], X[i * 3 + 1], X[i * 3 + 2]]); ok[i] = projectFisheye(c, q[0], q[1], q[2], p, i * 2) ? 1 : 0; }
+  const PX = (u: number) => (rotate ? w - 1 - u : u), PY = (v: number) => (rotate ? h - 1 - v : v);
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 5;
+  ctx.beginPath();
+  for (const [a, b] of HAND_LINKS) if (a !== 0 && b !== 17 && ok[a] && ok[b]) { ctx.moveTo(PX(p[a * 2]), PY(p[a * 2 + 1])); ctx.lineTo(PX(p[b * 2]), PY(p[b * 2 + 1])); }
+  ctx.stroke();
+}
+
 /** Both eyes of the EGO frame as two panels, drawn from one decoded frame so they always show the same instant. */
-export function EgoStereo({ session, frame, rotate, onDrawn, tools }: { session: Session; frame: number; rotate: boolean; onDrawn?: (left: HTMLCanvasElement, right: HTMLCanvasElement) => void; tools?: ReactNode }) {
+export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, onDrawn, tools }: { session: Session; frame: number; rotate: boolean; hands?: FrameHands | null; /** TRACIN slot on screen and whether to draw its finger pose on the tracked hands */ slot?: number; takeFingers?: boolean; onDrawn?: (left: HTMLCanvasElement, right: HTMLCanvasElement) => void; tools?: ReactNode }) {
   const left = useRef<HTMLCanvasElement>(null), right = useRef<HTMLCanvasElement>(null);
   const ego = session.ego!;
   const crop = ego.eyeCrop, H = ego.height;
@@ -128,9 +186,24 @@ export function EgoStereo({ session, frame, rotate, onDrawn, tools }: { session:
       draw(cl, wL, rotate ? crop.right : crop.left);
       draw(cr, wR, rotate ? crop.left : crop.right);
       d.frame.close();
+      // the 3D view takes its EGO pictures from these canvases, before anything is drawn over them
       onDrawn?.(left.current!, right.current!);
+      const rig = session.rig;
+      if (hands && rig) for (const hand of [hands.left, hands.right]) {
+        if (!hand) continue;
+        // the left panel shows the left eye, or the right eye turned round when the camera is upside down
+        const camOf = (eye: 'left' | 'right'): 0 | 1 => (rig.eye0 === eye ? 0 : 1);
+        drawHand(cl, rig, camOf(rotate ? 'right' : 'left'), hand, wL, H, rotate);
+        drawHand(cr, rig, camOf(rotate ? 'left' : 'right'), hand, wR, H, rotate);
+        const T = session.tracin;
+        if (takeFingers && T && T.boneOffsets && slot != null && T.hasPose(slot)) {
+          const sk = skeletonHandOnEgo(hand, T.rotAt(slot), T.boneOffsets);
+          drawSkeletonHand(cl, rig, camOf(rotate ? 'right' : 'left'), sk, wL, H, rotate);
+          drawSkeletonHand(cr, rig, camOf(rotate ? 'left' : 'right'), sk, wR, H, rotate);
+        }
+      }
     })();
-  }, [session, frame, rotate]);
+  }, [session, frame, rotate, hands, slot, takeFingers, session.tracin?.shown]);
 
   const w = frame >= 0 ? ego.where(frame) : null;
   const tip = w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : '';

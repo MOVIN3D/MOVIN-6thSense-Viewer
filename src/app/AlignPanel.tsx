@@ -3,7 +3,7 @@ import { DirSink } from '../core/export/write';
 import { PT, Session } from './session';
 
 /** A folder picked with the File System Access API as an export destination. */
-function fsDir(handle: any): DirSink {
+export function fsDir(handle: any): DirSink {
   return {
     async file(name) {
       const w = await (await handle.getFileHandle(name, { create: true })).createWritable();

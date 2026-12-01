@@ -51,8 +51,18 @@ function flaggedRanges(flags: Uint8Array | null, from: number, to: number): [num
 const text = (s: string) => new TextEncoder().encode(s);
 async function writeFile(dir: DirSink, name: string, data: Uint8Array) { const f = await dir.file(name); await f.write(data); await f.close(); }
 
+/** Changes an export makes to the motion on the way out (finger polishing). */
+export interface MotionEdit {
+  /** the motion record to write for a take slot, given the one the take holds */
+  payload(slot: number, payload: Uint8Array): Uint8Array;
+  /** flags to OR into the slot's entry of slots.idx */
+  flags(slot: number): number;
+  /** added to take.json */
+  meta: Record<string, unknown>;
+}
+
 /** Returns `videoBase`: the source video sample that became sample 0 of the written video.mp4. */
-export async function exportTracin(take: TracinTake, video: { src: ByteSource; index: VideoIndex } | null, range: [number, number], tag: AlignmentTag | null, out: DirSink, onProgress?: (f: number) => void): Promise<{ videoBase: number }> {
+export async function exportTracin(take: TracinTake, video: { src: ByteSource; index: VideoIndex } | null, range: [number, number], tag: AlignmentTag | null, out: DirSink, onProgress?: (f: number) => void, edit?: MotionEdit): Promise<{ videoBase: number }> {
   const [s0, s1] = range, S = take.slots, n = s1 - s0 + 1;
   const sweep0 = S.sweepId[s0], sweep1 = S.sweepId[s1];
 
@@ -79,7 +89,7 @@ export async function exportTracin(take: TracinTake, video: { src: ByteSource; i
     dv.setUint32(o + 20, has ? v - base : NO_VIDEO, true);
     dv.setInt32(o + 24, S.targetTrackId[i], true);
     dv.setUint32(o + 28, take.meta?.capture?.epoch ?? 0, true);
-    dv.setUint16(o + 32, S.flags[i], true);
+    dv.setUint16(o + 32, S.flags[i] | (edit ? edit.flags(i) : 0), true);
     dv.setUint8(o + 34, S.sub[i]);
     dv.setUint8(o + 35, has ? S.presence[i] : S.presence[i] & ~1);
     if (has) imageFrames++;
@@ -107,8 +117,10 @@ export async function exportTracin(take: TracinTake, video: { src: ByteSource; i
     const rv = new DataView(raw.buffer);
     let o = 0, maxSweep = 0;
     for (const r of recs) {
+      // an edited motion record keeps its length: only values inside it change
+      const payload = edit && c.stream === 1 ? edit.payload(r.sweepId * 3 + r.sub - first, r.payload) : r.payload;
       rv.setBigUint64(o, BigInt(r.sweepId), true); rv.setUint32(o + 8, r.epoch, true); rv.setUint8(o + 12, r.sub); rv.setUint32(o + 16, r.payload.length, true);
-      raw.set(r.payload, o + 20);
+      raw.set(payload, o + 20);
       o += 20 + r.payload.length;
       maxSweep = Math.max(maxSweep, r.sweepId);
     }
@@ -144,6 +156,7 @@ export async function exportTracin(take: TracinTake, video: { src: ByteSource; i
   meta.gaps = []; meta.missing = undefined;
   if (meta.files) meta.files = undefined;
   if (tag) meta.movin_alignment = tag; else delete meta.movin_alignment; // a single-take trim is no longer half of a pair
+  if (edit) Object.assign(meta, edit.meta);
   await writeFile(out, 'take.json', text(JSON.stringify(meta, null, 2)));
   return { videoBase: base };
 }

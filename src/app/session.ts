@@ -460,8 +460,10 @@ export class Session {
     this.lastTick = performance.now();
     const tick = (now: number) => {
       if (!this.playing) return;
-      this.t += ((now - this.lastTick) / 1000) * this.rate;
-      this.lastTick = now;
+      // the first tick's time stamp is the start of its frame, which can lie before play() was called: time
+      // must not run backwards then (from the first frame it went below 0 and the pictures went black)
+      this.t += (Math.max(0, now - this.lastTick) / 1000) * this.rate;
+      this.lastTick = Math.max(now, this.lastTick);
       if (this.t >= this.range[1]) { this.t = this.range[1]; this.pause(); return; }
       this.emit();
       this.raf = requestAnimationFrame(tick);

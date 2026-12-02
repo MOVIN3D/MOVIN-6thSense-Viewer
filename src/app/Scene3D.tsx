@@ -9,6 +9,8 @@ import { Character, makeCharacter, poseCharacter } from './character';
 const CLIP_NEAR = 1.0;
 /** how far the drawn EGO camera is tipped down from where the head faces, radians (the camera looks at the hands) */
 const MOUNT_PITCH = 0.6;
+/** nearest the EGO view comes to the EGO camera (metres behind it) */
+const BACK_MIN = 0.2;
 
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
 export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
@@ -20,7 +22,9 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
   const defaulted = useRef(false);
   const [viewMode, setViewMode] = useState<'ego' | 'free'>('ego');
   const controlsRef = useRef<OrbitControls | null>(null);
-  const back = useRef(2.2); // metres behind the EGO camera; the wheel changes it in EGO view
+  // metres behind the EGO camera; the wheel changes it in EGO view. Starts as close as the wheel goes, which
+  // leaves just the hands in the picture, as the wearer sees them.
+  const back = useRef(BACK_MIN);
   const modeRef = useRef<'ego' | 'free'>('ego');
   // what the scene currently holds, so that playback only redoes what changed
   const shown = useRef({ sweep: -1, tick: -1, points: false });
@@ -132,7 +136,7 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
     renderer.domElement.addEventListener('wheel', (e) => {
       if (modeRef.current !== 'ego') return;
       e.preventDefault();
-      back.current = Math.max(0.2, Math.min(12, back.current * Math.exp(e.deltaY * 0.0012)));
+      back.current = Math.max(BACK_MIN, Math.min(12, back.current * Math.exp(e.deltaY * 0.0012)));
       resetView();
     }, { passive: false });
     // The EGO pictures in the scene are small: a 480 x 300 copy is uploaded instead of the 1920 x 1200 panel canvas.

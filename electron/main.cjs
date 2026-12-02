@@ -8,6 +8,7 @@ function createWindow() {
     height: 900,
     useContentSize: true,
     backgroundColor: '#0b0c0f',
+    icon: path.join(__dirname, 'icon.png'),
     webPreferences: { contextIsolation: true, nodeIntegration: false },
   });
   win.setAspectRatio(16 / 9); // the app is laid out for 16:9

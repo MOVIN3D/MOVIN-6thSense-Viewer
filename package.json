@@ -1,6 +1,6 @@
 {
   "name": "movin-sixthsense-viewer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "TRACIN-R1 take + 6thSense EGO take integrated viewer",
   "main": "electron/main.cjs",
@@ -46,7 +46,8 @@
     "electronDist": "node_modules/electron/dist",
     "win": {
       "target": "portable",
-      "signAndEditExecutable": false
+      "icon": "build/icon.ico",
+      "signExecutable": false
     },
     "portable": {
       "artifactName": "MOVIN-6thSense-Viewer-${version}.exe"

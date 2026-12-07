@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { PARENTS, isLeftBone, isRightBone, viewHasPose } from '../core/tracin/take';
@@ -23,7 +23,7 @@ export const makeViewSync = (): ViewSync => ({ back: BACK_MIN, cam: null, listen
 
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
 /** One 3D view of one motion of the take (`which`): its own, or the offline one. */
-export function Scene3D({ session, slot, which = 'online', label = '3D', viewMode, onViewMode, sync, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; which?: 'online' | 'offline'; label?: string; viewMode: 'ego' | 'free'; onViewMode?: (m: 'ego' | 'free') => void; sync?: ViewSync; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
+export function Scene3D({ session, slot, which = 'online', label, viewMode, sync, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick }: { session: Session; slot: number; which?: 'online' | 'offline'; label?: string; viewMode: 'ego' | 'free'; sync?: ViewSync; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number }) {
   const host = useRef<HTMLDivElement>(null);
   const frustum = useRef<{ group: THREE.Group; planes: THREE.Mesh[] } | null>(null);
   const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; render: () => void } | null>(null);
@@ -293,9 +293,10 @@ export function Scene3D({ session, slot, which = 'online', label = '3D', viewMod
     else freeCam.current?.take();
   }, [viewMode, take, which]);
 
-  return <div className="panel scene"><div className="panel-title"><b>{label}</b>
-    {onViewMode && <span className="seg">
-      <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => onViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</button>
-      <button className={viewMode === 'free' ? 'on' : ''} onClick={() => onViewMode('free')} title="Orbit freely with the mouse">Free view</button>
-    </span>}{slot >= 0 && !viewHasPose((which === 'offline' ? take.offline : null) ?? take.online, slot) ? 'no pose' : ''}<span className="tools">{tools}</span></div><div className="scene-host" ref={host} /></div>;
+  // no panel of its own: the 3D panel holds one of these, or two side by side, each named in its corner
+  const noPose = slot >= 0 && !viewHasPose((which === 'offline' ? take.offline : null) ?? take.online, slot);
+  return <div className="scene-view">
+    <div className="scene-host" ref={host} />
+    {(label || noPose) && <span className="view-label">{label && <><i style={{ background: MOTION_COLORS[which].body }} />{label}</>}{noPose ? `${label ? ' · ' : ''}no pose` : ''}</span>}
+  </div>;
 }

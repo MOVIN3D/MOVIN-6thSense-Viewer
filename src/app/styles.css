@@ -30,7 +30,7 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .views { flex: 1; display: grid; grid-template-columns: 1fr 330px; gap: 6px; padding: 6px; min-height: 0; }
 /* top row: 3D and TRACIN; bottom row: EGO left and right eye */
 .quad { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
-.quad > .panel, .quad > .split { flex: 1 1 0; min-width: 0; min-height: 0; }
+.quad > .panel { flex: 1 1 0; min-width: 0; min-height: 0; }
 /* the pictures: three in a row, each panel exactly as high as its picture needs (no bars beside it) */
 .pictures { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; min-width: 0; }
 .pictures > .panel { min-width: 0; }
@@ -43,7 +43,14 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .panel.video canvas { flex: 1 1 0; height: 0; min-height: 0; width: 100%; object-fit: contain; background: #0c0d10; }
 .panel.focused-t { border-color: var(--t); } .panel.focused-e { border-color: var(--e); }
 .badge { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.panel.scene { min-height: 0; } .scene-host { flex: 1; min-height: 0; }
+.panel.scene { min-height: 0; }
+/* the 3D panel: one view, or two side by side with a line between them */
+.scene-views { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: 2px; background: var(--line); }
+.scene-views.two { grid-template-columns: 1fr 1fr; }
+.scene-view { position: relative; min-width: 0; min-height: 0; display: flex; }
+.scene-host { flex: 1; min-width: 0; min-height: 0; }
+.view-label { position: absolute; top: 6px; left: 8px; display: flex; align-items: center; gap: 6px; padding: 1px 8px; border-radius: 4px; background: rgba(15, 17, 20, 0.7); font-size: 12px; font-weight: 600; pointer-events: none; }
+.view-label i { width: 8px; height: 8px; border-radius: 50%; display: block; }
 .panel-title { display: flex; align-items: center; }
 .panel-title .tools { margin-left: auto; display: flex; gap: 10px; font-size: 12px; }
 .panel-title .tools label { cursor: pointer; white-space: nowrap; }
@@ -112,10 +119,6 @@ canvas.timeline { width: 100%; height: 108px; display: block; border-top: 1px so
 .motion .ok { color: #4ade80; }
 .motion .show { display: flex; align-items: center; gap: 6px; margin-top: 6px; cursor: pointer; }
 .motion .show.off { color: var(--muted); cursor: default; }
-/* the 3D cell: one view, or two side by side */
-.split { display: grid; grid-template-columns: 1fr; gap: 6px; min-width: 0; min-height: 0; }
-.split.two { grid-template-columns: 1fr 1fr; }
-.split > .panel { min-width: 0; }
 
 /* notices: fills what is left of the side column */
 .side > .panel.notices { flex: 1 1 0; min-height: 96px; }

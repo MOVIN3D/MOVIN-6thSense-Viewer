@@ -279,10 +279,19 @@ export function App() {
             <div className="quad">
               {/* the 3D view takes the width; the three pictures share the row under it, each as wide as its picture */}
               {/* each panel carries its own view options in its title bar */}
-              {/* one 3D view, or two side by side when the offline motion is shown: the view mode sits on the first, the layers on the last */}
-              {T ? <div className={`split ${split ? 'two' : ''}`}>
-                <Scene3D key="online" {...scene3d} which="online" label={split ? '3D · Online' : '3D'} onViewMode={setViewMode} tools={split ? null : sceneTools} />
-                {split && <Scene3D key="offline" {...scene3d} which="offline" label="3D · Offline" tools={sceneTools} />}
+              {/* one 3D panel: one view, or two side by side (named in their corners) when the offline motion is shown */}
+              {T ? <div className="panel scene">
+                <div className="panel-title"><b>3D</b>
+                  <span className="seg">
+                    <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => setViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</button>
+                    <button className={viewMode === 'free' ? 'on' : ''} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free view</button>
+                  </span>
+                  <span className="tools">{sceneTools}</span>
+                </div>
+                <div className={`scene-views ${split ? 'two' : ''}`}>
+                  <Scene3D key="online" {...scene3d} which="online" label={split ? 'Online' : undefined} />
+                  {split && <Scene3D key="offline" {...scene3d} which="offline" label="Offline" />}
+                </div>
               </div> : <div className="panel" />}
               <div className="pictures">
               {T ? <TracinVideo session={session} slot={v.slot} sample={v.sample} layers={layers} motions={{ online: true, offline: split }} focused={false} onFocus={() => {}}

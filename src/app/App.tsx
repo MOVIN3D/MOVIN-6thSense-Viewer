@@ -11,6 +11,10 @@ import { Scene3D, makeViewSync } from './Scene3D';
 import { Timeline } from './Timeline';
 import { EgoStereo, TracinPictures } from './VideoPanels';
 import { PT, Session } from './session';
+import { Btn, Check, Pick } from './ui';
+import { CaretLeftIcon, CaretRightIcon, ArrowsInSimpleIcon, ArrowsOutSimpleIcon, FolderOpenIcon, PauseIcon, PlayIcon } from '@phosphor-icons/react';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { Badge } from '@/components/ui/badge';
 
 /** The hand panel can be left out of a build: VITE_HANDS=0 npm run dist */
 const HANDS = import.meta.env.VITE_HANDS !== '0';
@@ -255,16 +259,16 @@ export function App() {
   const scene3d = { session, slot: v.slot, viewMode, sync: viewSync, zoom: scale, showPoints: layers.points, showCharacter: layers.character, showEgo: layers.ego, egoCanvas: E ? egoView.canvas : null, egoFrame: v.egoFrame, egoTick: egoView.tick };
   const picture = (set: (c: HTMLCanvasElement | null) => void) => <div className={`picture ${pictureBig ? 'big' : ''}`} onClick={() => setPictureBig(!pictureBig)} title={pictureBig ? 'TRACIN video with this motion drawn on it. Click to make it small' : 'TRACIN video with this motion drawn on it. Click to enlarge'}>
     <canvas ref={set} />
-    <button>{pictureBig ? '⤡' : '⤢'}</button>
+    <Btn variant="secondary" size="icon-xs" className="absolute top-1 right-1 opacity-80">{pictureBig ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}</Btn>
   </div>;
   const sceneTools = <>
-    <label><input type="checkbox" checked={layers.skeleton} onChange={() => setLayers({ ...layers, skeleton: !layers.skeleton })} />skeleton</label>
-    <label><input type="checkbox" checked={layers.contour} onChange={() => setLayers({ ...layers, contour: !layers.contour })} />contour</label>
-    <label><input type="checkbox" checked={layers.keypoints} onChange={() => setLayers({ ...layers, keypoints: !layers.keypoints })} />keypoint</label>
+    <Check checked={layers.skeleton} onChange={() => setLayers({ ...layers, skeleton: !layers.skeleton })}>skeleton</Check>
+    <Check checked={layers.contour} onChange={() => setLayers({ ...layers, contour: !layers.contour })}>contour</Check>
+    <Check checked={layers.keypoints} onChange={() => setLayers({ ...layers, keypoints: !layers.keypoints })}>keypoint</Check>
     <span className="sep" />
-    <label title="Show the motion on the MOVIN character, with the recorded person's bone lengths"><input type="checkbox" checked={layers.character} onChange={() => setLayers({ ...layers, character: !layers.character })} />character</label>
-    <label><input type="checkbox" checked={layers.points} onChange={() => setLayers({ ...layers, points: !layers.points })} />points</label>
-    {E && <label title="The EGO camera and its pictures on the head"><input type="checkbox" checked={layers.ego} onChange={() => setLayers({ ...layers, ego: !layers.ego })} />ego</label>}
+    <Check title="Show the motion on the MOVIN character, with the recorded person's bone lengths" checked={layers.character} onChange={() => setLayers({ ...layers, character: !layers.character })}>character</Check>
+    <Check checked={layers.points} onChange={() => setLayers({ ...layers, points: !layers.points })}>points</Check>
+    {E && <Check title="The EGO camera and its pictures on the head" checked={layers.ego} onChange={() => setLayers({ ...layers, ego: !layers.ego })}>ego</Check>}
   </>;
 
   return (
@@ -273,23 +277,23 @@ export function App() {
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDropping(false); }} onDrop={onDrop}>
       <header>
         <b>MOVIN × 6thSense Viewer</b>
-        <button onClick={() => pick.current!.click()}>Open folder</button>
+        <Btn onClick={() => pick.current!.click()}><FolderOpenIcon />Open folder</Btn>
         <input ref={pick} type="file" multiple hidden onChange={(e) => { onPick(e.target.files); e.target.value = ''; }} />
 {entries.length > 0 && <>
           <span className="seg">
-            <button disabled={idx <= 0} onClick={() => openEntry(entries[idx - 1])} title="Previous in the list">◀</button>
-            <select className="takes" value={current} onChange={(e) => { const p = entries.find((x) => keyOf(x) === e.target.value); if (p) openEntry(p); }}>
+            <Btn disabled={idx <= 0} onClick={() => openEntry(entries[idx - 1])} size="icon-sm" className="size-7" title="Previous in the list"><CaretLeftIcon /></Btn>
+            <Pick className="takes" value={current} onChange={(e) => { const p = entries.find((x) => keyOf(x) === e.target.value); if (p) openEntry(p); }}>
               {entries.map((p) => <option key={keyOf(p)} value={keyOf(p)}>{entryLabel(p)}</option>)}
-            </select>
-            <button disabled={idx < 0 || idx >= entries.length - 1} onClick={() => openEntry(entries[idx + 1])} title="Next in the list">▶</button>
+            </Pick>
+            <Btn disabled={idx < 0 || idx >= entries.length - 1} onClick={() => openEntry(entries[idx + 1])} size="icon-sm" className="size-7" title="Next in the list"><CaretRightIcon /></Btn>
           </span>
           <span className="muted">{idx + 1} / {entries.length}</span>
           {/* pairing by hand: only offered when the automatic choice can be wrong or is missing */}
           {cur?.tracin && egoChoices.length > 0 && (egoChoices.length > 1 || !cur.ego) && (
-            <label className="muted">EGO <select value={cur.how === 'manual' ? cur.ego!.id : ''} onChange={(e) => pairWith(e.target.value)} title="Choose the EGO take for this TRACIN take by hand">
+            <label className="muted">EGO <Pick value={cur.how === 'manual' ? cur.ego!.id : ''} onChange={(e) => pairWith(e.target.value)} title="Choose the EGO take for this TRACIN take by hand">
               <option value="">{cur.how === 'manual' ? 'automatic' : cur.ego ? `auto · ${cur.ego.name}` : 'no match'}</option>
               {egoChoices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-            </select></label>
+            </Pick></label>
           )}
         </>}
         <span className="muted status" title={session.status}>{session.status}</span>
@@ -309,10 +313,10 @@ export function App() {
                   each with the TRACIN video in its corner */}
               {T ? <div className="panel scene">
                 <div className="panel-title" title={T.name}><b>TRACIN</b><span className="num" title={v.slot >= 0 ? `slot_seq ${T.slots.firstSlotSeq + v.slot} · sample ${v.sample >= 0 ? v.sample : 'none'}` : ''}>{v.slot >= 0 ? v.slot : '–'}</span>
-                  <span className="seg">
-                    <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => setViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</button>
-                    <button className={viewMode === 'free' ? 'on' : ''} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free view</button>
-                  </span>
+                  <ToggleGroup className="mr-2" variant="outline" size="sm" spacing={0} value={[viewMode]} onValueChange={(v) => { if (v[0]) setViewMode(v[0] as 'ego' | 'free'); }}>
+                    <ToggleGroupItem className="h-6 px-2 text-xs aria-pressed:border-primary/50 aria-pressed:bg-primary/15 aria-pressed:text-primary" value="ego" title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</ToggleGroupItem>
+                    <ToggleGroupItem className="h-6 px-2 text-xs aria-pressed:border-primary/50 aria-pressed:bg-primary/15 aria-pressed:text-primary" value="free" title="Orbit freely with the mouse">Free view</ToggleGroupItem>
+                  </ToggleGroup>
                   <span className="tools">{sceneTools}</span>
                 </div>
                 <div className={`scene-views ${split ? 'two' : ''}`}>
@@ -322,7 +326,7 @@ export function App() {
                 <TracinPictures session={session} slot={v.slot} sample={v.sample} layers={layers} size={`${pictureBig}${split}`} targets={[{ which: 'online', canvas: pictureOnline }, { which: 'offline', canvas: split ? pictureOffline : null }]} />
               </div> : <div className="panel" />}
               {E ? <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
-                tools={<label><input type="checkbox" checked={rotate} onChange={toggleRotate} />rotate 180°</label>} /> : <div className="panel ego" />}
+                tools={<Check checked={rotate} onChange={toggleRotate}>rotate 180°</Check>} /> : <div className="panel ego" />}
             </div>
             <div className="side">
               {/* The panels of a take stay in place, with dashes, while the take is being read: the entry on screen
@@ -330,7 +334,7 @@ export function App() {
               {(T || cur?.tracin) && <div className="panel info">
                 <div className="panel-title"><b>TRACIN</b></div>
                 <table className="kv"><tbody>
-                  <tr><th>File</th><td>{T ? `${T.name}${T.complete ? '' : ' (unfinished)'}` : cur!.tracin!.name}</td></tr>
+                  <tr><th>File</th><td title={T?.name}>{T ? `${T.name}${T.complete ? '' : ' (unfinished)'}` : cur!.tracin!.name}</td></tr>
                   <tr><th>Device</th><td>{T ? `${T.meta?.app?.name ?? '–'} ${T.meta?.app?.version ?? ''}` : '–'}</td></tr>
                   <tr><th>Recorded</th><td>{T?.meta?.started_at ? new Date(T.meta.started_at).toLocaleString('en-CA', { hour12: false }) : '–'}</td></tr>
                   <tr><th>Length</th><td>{T ? `${T.slotCount} frame · ${T.duration.toFixed(2)} s` : '–'}</td></tr>
@@ -342,7 +346,7 @@ export function App() {
               {(E || cur?.ego) && <div className="panel info">
                 <div className="panel-title"><b>EGO</b></div>
                 <table className="kv"><tbody>
-                  <tr><th>File</th><td>{E ? E.name : cur!.ego!.name}</td></tr>
+                  <tr><th>File</th><td title={E?.name}>{E ? E.name : cur!.ego!.name}</td></tr>
                   <tr><th>Device</th><td>{E ? `${E.deviceId ?? '–'} · fw ${E.metadata?.fw ?? '–'}` : '–'}</td></tr>
                   <tr><th>Recorded</th><td>{E?.metadata?.start_time ? new Date(E.metadata.start_time).toLocaleString('en-CA', { hour12: false }) : '–'}</td></tr>
                   <tr><th>Length</th><td>{E ? `${E.frameCount} frame · ${E.duration.toFixed(2)} s` : '–'}</td></tr>
@@ -356,20 +360,20 @@ export function App() {
             </div>
           </div>
           <div className="transport">
-            <button onClick={() => session.step(-1)} title="Previous frame, both (←, Shift: 10 frames)">◀</button>
-            <button className="primary" onClick={() => session.toggle()} title="Space">{session.playing ? 'Pause' : 'Play'}</button>
-            <button onClick={() => session.step(1)} title="Next frame, both (→, Shift: 10 frames)">▶</button>
-            <select value={session.rate} onChange={(e) => { session.rate = Number(e.target.value); session.seek(session.t); }}>{[0.1, 0.25, 0.5, 1, 2].map((r) => <option key={r} value={r}>{r}×</option>)}</select>
+            <Btn onClick={() => session.step(-1)} size="icon-sm" className="size-7" title="Previous frame, both (←, Shift: 10 frames)"><CaretLeftIcon /></Btn>
+            <Btn variant="default" className="w-[78px]" onClick={() => session.toggle()} title="Space">{session.playing ? <><PauseIcon weight="fill" />Pause</> : <><PlayIcon weight="fill" />Play</>}</Btn>
+            <Btn onClick={() => session.step(1)} size="icon-sm" className="size-7" title="Next frame, both (→, Shift: 10 frames)"><CaretRightIcon /></Btn>
+            <Pick value={session.rate} onChange={(e) => { session.rate = Number(e.target.value); session.seek(session.t); }}>{[0.1, 0.25, 0.5, 1, 2].map((r) => <option key={r} value={r}>{r}×</option>)}</Pick>
             <span className="time">{session.t.toFixed(2)} s</span>
             {/* trim: the part Export writes, picked at the playhead or by dragging its edges on the timeline */}
             <span className="trim">
               <span className="muted">Trim</span>
-              <button onClick={() => session.setIn()} title="Start of the part to export, at the playhead (I)">In</button>
+              <Btn onClick={() => session.setIn()} title="Start of the part to export, at the playhead (I)">In</Btn>
               <span className="time">{session.cutIn != null ? `${session.cutIn.toFixed(2)} s` : 'start'}</span>
               <span className="muted">–</span>
               <span className="time">{session.cutOut != null ? `${session.cutOut.toFixed(2)} s` : 'end'}</span>
-              <button onClick={() => session.setOut()} title="End of the part to export, at the playhead; the frame shown is kept (O)">Out</button>
-              <button className="link" disabled={!session.hasCut} onClick={() => session.clearCut()} title="Export the whole take again">Clear</button>
+              <Btn onClick={() => session.setOut()} title="End of the part to export, at the playhead; the frame shown is kept (O)">Out</Btn>
+              <Btn variant="link" disabled={!session.hasCut} onClick={() => session.clearCut()} title="Export the whole take again">Clear</Btn>
               <span className="shortcut"><kbd>I</kbd><kbd>O</kbd></span>
             </span>
           </div>

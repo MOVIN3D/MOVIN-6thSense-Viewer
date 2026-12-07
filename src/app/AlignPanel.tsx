@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { DirSink } from '../core/export/write';
 import { PT, Session } from './session';
+import { Btn } from './ui';
+import { Badge } from '@/components/ui/badge';
 
 /** A folder picked with the File System Access API as an export destination. */
 export function fsDir(handle: any): DirSink {
@@ -18,8 +20,8 @@ function HoldButton({ onStep, disabled, title, children }: { onStep: () => void;
   const timer = useRef<{ t?: number; i?: number }>({});
   const stop = () => { clearTimeout(timer.current.t); clearInterval(timer.current.i); };
   useEffect(() => stop, []);
-  return <button className="stepper" disabled={disabled} title={title} onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
-    onPointerDown={(e) => { if (e.button !== 0 || disabled) return; onStep(); stop(); timer.current.t = window.setTimeout(() => { timer.current.i = window.setInterval(onStep, 60); }, 350); }}>{children}</button>;
+  return <Btn variant="secondary" className="stepper h-auto" disabled={disabled} title={title} onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
+    onPointerDown={(e) => { if (e.button !== 0 || disabled) return; onStep(); stop(); timer.current.t = window.setTimeout(() => { timer.current.i = window.setInterval(onStep, 60); }, 350); }}>{children}</Btn>;
 }
 
 /**
@@ -46,7 +48,7 @@ export function AlignPanel({ session, notify }: { session: Session; notify: (m: 
       <div className="panel align">
         <div className="panel-title"><b>Export</b></div>
         <div className="plain">{session.hasCut ? `In / Out keeps ${len.toFixed(1)} s` : `Whole take, ${len.toFixed(1)} s · set In / Out to cut a part`}</div>
-        <button className="primary wide" disabled={!session.exportRange} onClick={pickAndExport} title="Writes the take, cut to In / Out, as a take folder in the same format. Video is copied without re-encoding">Export {len.toFixed(1)} s…</button>
+        <Btn variant="default" className="w-full" disabled={!session.exportRange} onClick={pickAndExport} title="Writes the take, cut to In / Out, as a take folder in the same format. Video is copied without re-encoding">Export {len.toFixed(1)} s…</Btn>
       </div>
     );
   }
@@ -63,7 +65,7 @@ export function AlignPanel({ session, notify }: { session: Session; notify: (m: 
 
   return (
     <div className={`panel align ${locked ? 'locked' : ''}`}>
-      <div className="panel-title"><b>Alignment</b><span className="tools"><span className={`chip ${locked ? 'ok' : ''}`}>{locked ? '✓ Confirmed' : 'Adjusting'}</span></span></div>
+      <div className="panel-title"><b>Alignment</b><span className="tools"><Badge variant={locked ? 'default' : 'secondary'}>{locked ? '✓ Confirmed' : 'Adjusting'}</Badge></span></div>
 
       {/* 1. shift */}
       <div className="shift">
@@ -77,20 +79,20 @@ export function AlignPanel({ session, notify }: { session: Session; notify: (m: 
       {/* one line: what the number means in time, or what confirming did */}
       <div className={`plain ${locked ? 'done' : ''}`}>{locked ? `${plain} · ${kept} ${tr ? len.toFixed(1) : '–'} s` : plain}</div>
       {!locked && <div className="minor">
-        <button className="link" disabled={!session.canUndo} onClick={() => session.undo()} title="Ctrl+Z">Undo</button>
-        <button className="link" disabled={off === 0} onClick={() => session.setOffset(0)}>Reset</button>
+        <Btn variant="link" disabled={!session.canUndo} onClick={() => session.undo()} title="Ctrl+Z">Undo</Btn>
+        <Btn variant="link" disabled={off === 0} onClick={() => session.setOffset(0)}>Reset</Btn>
         <span className="shortcut">Shortcut <kbd>[</kbd><kbd>]</kbd><span>Shift ×10</span></span>
       </div>}
 
       {/* 2. confirm, 3. export */}
       {!locked ? (
-        <button className="primary wide" disabled={!tr} onClick={() => session.confirm(true)} title="Locks the offset and trims both takes to the part they share (and to In / Out when set)">
+        <Btn variant="default" className="w-full" disabled={!tr} onClick={() => session.confirm(true)} title="Locks the offset and trims both takes to the part they share (and to In / Out when set)">
           {tr ? `Confirm & trim to ${len.toFixed(1)} s` : session.trimRange ? 'In / Out is outside the common part' : 'The takes do not overlap'}
-        </button>
+        </Btn>
       ) : (
         <div className="actions">
-          <button className="primary" disabled={!tr} onClick={exportPair} title="Writes both takes, trimmed, as two take folders in the same formats. Video is copied without re-encoding">{session.dirty ? 'Export…' : 'Export again…'}</button>
-          <button onClick={() => session.confirm(false)} title="Unlock to shift EGO again">Edit</button>
+          <Btn variant="default" disabled={!tr} onClick={exportPair} title="Writes both takes, trimmed, as two take folders in the same formats. Video is copied without re-encoding">{session.dirty ? 'Export…' : 'Export again…'}</Btn>
+          <Btn onClick={() => session.confirm(false)} title="Unlock to shift EGO again">Edit</Btn>
         </div>
       )}
     </div>

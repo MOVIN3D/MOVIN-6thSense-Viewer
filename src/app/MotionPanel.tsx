@@ -1,5 +1,6 @@
 import { OFFLINE_MOTION, TracinTake } from '../core/tracin/take';
 import { MOTION_COLORS } from './VideoPanels';
+import { Toggle } from './ui';
 
 /**
  * Which motions the take folder holds: its own (worked out while recording) and the one worked over offline.
@@ -19,8 +20,6 @@ export function MotionPanel({ take, showOffline, onShowOffline }: { take: Tracin
           : <span className="muted">– no file</span>}
       </td></tr>
     </tbody></table>
-    <label className={`show ${take?.offline ? '' : 'off'}`} title={take?.offline ? 'Puts a second 3D view next to the first, and draws both motions on the TRACIN video' : `This take folder has no ${OFFLINE_MOTION}`}>
-      <input type="checkbox" disabled={!take?.offline} checked={!!take?.offline && showOffline} onChange={() => onShowOffline(!showOffline)} />Show offline next to online
-    </label>
+    <div className="show"><Toggle checked={!!take?.offline && showOffline} disabled={!take?.offline} onChange={() => onShowOffline(!showOffline)} title={take?.offline ? 'Puts a second 3D view next to the first, each with the TRACIN video and its own motion drawn on it' : `This take folder has no ${OFFLINE_MOTION}`}>Show offline next to online</Toggle></div>
   </div>;
 }

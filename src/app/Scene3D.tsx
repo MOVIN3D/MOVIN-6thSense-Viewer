@@ -76,7 +76,7 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x14161a);
+    scene.background = new THREE.Color(0x101010);
     const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 100);
     camera.position.set(3.5, 2.2, 5.5);
     const controls = new OrbitControls(camera, renderer.domElement);

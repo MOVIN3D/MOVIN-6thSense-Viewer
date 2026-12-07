@@ -1,3 +1,4 @@
+import { Badge } from '@/components/ui/badge';
 import { FLAGS, presenceCounts } from '../core/tracin/take';
 import { Session } from './session';
 
@@ -69,7 +70,7 @@ export function Notices({ session }: { session: Session }) {
   const n = list.filter((x) => x.level !== 'info').length;
   return (
     <div className="panel notices">
-      <div className="panel-title"><b>Alerts</b><span className="tools">{n > 0 && <span className="chip">{n}</span>}</span></div>
+      <div className="panel-title"><b>Alerts</b><span className="tools">{n > 0 && <Badge variant="secondary">{n}</Badge>}</span></div>
       {list.length === 0 ? <div className="none">No alerts</div> : (
         <ul>{list.map((x, i) => <li key={i} className={x.level}><i />{x.text}</li>)}</ul>
       )}

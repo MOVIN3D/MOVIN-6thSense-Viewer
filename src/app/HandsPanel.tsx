@@ -1,5 +1,6 @@
 import { fsDir } from './AlignPanel';
 import { Session } from './session';
+import { Btn, Check, Pick } from './ui';
 
 const pct = (a: number, b: number) => (b ? `${Math.round((100 * a) / b)}%` : '–');
 
@@ -25,13 +26,13 @@ export function HandsPanel({ session, flip, show, onShow, takeFingers, onTakeFin
   return (
     <div className="panel info hands">
       <div className="panel-title"><b>Hands</b>
-        <span className="tools">{H && <label title="Draw the tracked hands on the EGO pictures"><input type="checkbox" checked={show} onChange={() => onShow(!show)} />show</label>}</span>
+        <span className="tools">{H && <Check title="Draw the tracked hands on the EGO pictures" checked={show} onChange={() => onShow(!show)}>show</Check>}</span>
       </div>
       {!session.rig ? <p className="small muted">This EGO take has no stereo calibration.</p> : <>
         <div className="row">
           {busy
-            ? <><button onClick={() => session.stopHands()}>Stop</button><span className="time">{busy.done} / {busy.total} frames</span></>
-            : <button onClick={run} disabled={!session.egoDecoder} title="Find the wearer's hands in every EGO frame (MediaPipe Hand Landmarker, both eyes)">{H ? 'Track again' : 'Track hands'}</button>}
+            ? <><Btn onClick={() => session.stopHands()}>Stop</Btn><span className="time">{busy.done} / {busy.total} frames</span></>
+            : <Btn onClick={run} disabled={!session.egoDecoder} title="Find the wearer's hands in every EGO frame (MediaPipe Hand Landmarker, both eyes)">{H ? 'Track again' : 'Track hands'}</Btn>}
           {H && !busy && H.flip !== flip && <span className="warn small">tracked with the other rotation</span>}
         </div>
         {st && <table className="kv"><tbody>
@@ -41,15 +42,15 @@ export function HandsPanel({ session, flip, show, onShow, takeFingers, onTakeFin
           {share && <tr><th>TRACIN</th><td title="How much of TRACIN's own finger movement the blend uses, learned on this take by comparing it with EGO where EGO sees well: 1 = all of it, 0 = none (that angle then follows EGO alone)">knuckle bend ×{share.knuckleBend.toFixed(2)} · other angles ×{share.others.toFixed(2)}</td></tr>}
         </tbody></table>}
         {P && <div className="row">
-          <label title="Draw the finger pose of the TRACIN motion (blue) on the tracked hands in the EGO pictures: the take's own, or the polished one when that is switched on"><input type="checkbox" checked={takeFingers} onChange={() => onTakeFingers(!takeFingers)} />TRACIN fingers on EGO</label>
+          <Check title="Draw the finger pose of the TRACIN motion (blue) on the tracked hands in the EGO pictures: the take's own, or the polished one when that is switched on" checked={takeFingers} onChange={() => onTakeFingers(!takeFingers)}>TRACIN fingers on EGO</Check>
         </div>}
         {P && <div className="row">
-          <label title="Show the TRACIN skeleton and character with the polished fingers. The take itself is not changed."><input type="checkbox" checked={session.usePolished} onChange={() => session.setUsePolished(!session.usePolished)} />polished fingers</label>
-          <select value={session.polishMode} onChange={(e) => session.setPolishMode(e.target.value as 'blend' | 'swap')} title="blend: every finger angle is one smooth signal that EGO measures (each measurement weighted by how sure it is) and TRACIN supports as far as it has followed EGO on this take; the roll of the bones stays TRACIN's. swap: EGO simply replaces TRACIN where it has the hand.">
+          <Check title="Show the TRACIN skeleton and character with the polished fingers. The take itself is not changed." checked={session.usePolished} onChange={() => session.setUsePolished(!session.usePolished)}>polished fingers</Check>
+          <Pick value={session.polishMode} onChange={(e) => session.setPolishMode(e.target.value as 'blend' | 'swap')} title="blend: every finger angle is one smooth signal that EGO measures (each measurement weighted by how sure it is) and TRACIN supports as far as it has followed EGO on this take; the roll of the bones stays TRACIN's. swap: EGO simply replaces TRACIN where it has the hand.">
             <option value="blend">blend</option>
             <option value="swap">swap</option>
-          </select>
-          <button onClick={exportPolished} title="Writes the TRACIN take with the polished fingers as a new take folder (…_polished). The original stays as it is.">Export polished…</button>
+          </Pick>
+          <Btn onClick={exportPolished} title="Writes the TRACIN take with the polished fingers as a new take folder (…_polished). The original stays as it is.">Export polished…</Btn>
         </div>}
       </>}
     </div>

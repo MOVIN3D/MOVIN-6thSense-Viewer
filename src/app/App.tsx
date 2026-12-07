@@ -277,12 +277,14 @@ export function App() {
         <main>
           <div className="views">
             <div className="quad">
+              {/* the 3D view takes the width; the three pictures share the row under it, each as wide as its picture */}
               {/* each panel carries its own view options in its title bar */}
               {/* one 3D view, or two side by side when the offline motion is shown: the view mode sits on the first, the layers on the last */}
               {T ? <div className={`split ${split ? 'two' : ''}`}>
                 <Scene3D key="online" {...scene3d} which="online" label={split ? '3D · Online' : '3D'} onViewMode={setViewMode} tools={split ? null : sceneTools} />
                 {split && <Scene3D key="offline" {...scene3d} which="offline" label="3D · Offline" tools={sceneTools} />}
               </div> : <div className="panel" />}
+              <div className="pictures">
               {T ? <TracinVideo session={session} slot={v.slot} sample={v.sample} layers={layers} motions={{ online: true, offline: split }} focused={false} onFocus={() => {}}
                 tools={<>
                   <label><input type="checkbox" checked={layers.skeleton} onChange={() => setLayers({ ...layers, skeleton: !layers.skeleton })} />skeleton</label>
@@ -291,6 +293,7 @@ export function App() {
                 </>} /> : <div className="panel" />}
               {E ? <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
                 tools={<label><input type="checkbox" checked={rotate} onChange={toggleRotate} />rotate 180°</label>} /> : <><div className="panel" /><div className="panel" /></>}
+              </div>
             </div>
             <div className="side">
               {T && <div className="panel info">

@@ -29,8 +29,12 @@ header label { color: var(--muted); white-space: nowrap; }
 main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .views { flex: 1; display: grid; grid-template-columns: 1fr 330px; gap: 6px; padding: 6px; min-height: 0; }
 /* top row: 3D and TRACIN; bottom row: EGO left and right eye */
-.quad { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 6px; min-height: 0; min-width: 0; }
-.quad > .panel { min-width: 0; }
+.quad { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
+.quad > .panel, .quad > .split { flex: 1 1 0; min-width: 0; min-height: 0; }
+/* the pictures: three in a row, each panel exactly as high as its picture needs (no bars beside it) */
+.pictures { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; min-width: 0; }
+.pictures > .panel { min-width: 0; }
+.pictures .panel.video canvas { flex: none; height: auto; aspect-ratio: 8 / 5; }
 .side { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; }
 .panel { background: var(--panel); border: 2px solid var(--line); border-radius: 7px; padding: 6px 8px; min-height: 0; display: flex; flex-direction: column; }
 .panel-title { color: var(--muted); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

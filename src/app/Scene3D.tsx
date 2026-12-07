@@ -15,10 +15,11 @@ const BACK_MIN = 0.2;
 
 /**
  * What 3D views that stand side by side share, so that they show the same thing from the same place: how far
- * behind the EGO camera they sit, and where the free camera is. A view tells the others when it moved.
+ * behind the EGO camera they sit, and where the free camera is (`cam`: position and the point it turns about;
+ * the lens is the same in every view). A view tells the others when it moved.
  */
-export interface ViewSync { back: number; listeners: Set<(from: object, cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null) => void> }
-export const makeViewSync = (): ViewSync => ({ back: BACK_MIN, listeners: new Set() });
+export interface ViewSync { back: number; cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null; listeners: Set<(from: object, cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null) => void> }
+export const makeViewSync = (): ViewSync => ({ back: BACK_MIN, cam: null, listeners: new Set() });
 
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
 /** One 3D view of one motion of the take (`which`): its own, or the offline one. */
@@ -35,6 +36,8 @@ export function Scene3D({ session, slot, which = 'online', label = '3D', viewMod
   const ownSync = useRef<ViewSync | null>(null);
   const S = sync ?? (ownSync.current ??= makeViewSync());
   const modeRef = useRef<'ego' | 'free'>('ego');
+  // set by the scene: put this view's free camera where the shared one is / make this view's camera the shared one
+  const freeCam = useRef<{ take: () => void; give: () => void } | null>(null);
   // what the scene currently holds, so that playback only redoes what changed
   const shown = useRef({ sweep: -1, tick: -1, points: false });
   const eyeTex = useRef<{ canvas: HTMLCanvasElement; tex: THREE.CanvasTexture }[]>([]);
@@ -149,7 +152,8 @@ export function Scene3D({ session, slot, which = 'online', label = '3D', viewMod
     // behind the EGO camera is one number for all of them
     const me = {};
     let copying = false;
-    controls.addEventListener('change', () => { render(); if (!copying && modeRef.current === 'free') S.listeners.forEach((fn) => fn(me, { pos: camera.position, target: controls.target })); });
+    const give = () => { S.cam = { pos: camera.position.clone(), target: controls.target.clone() }; S.listeners.forEach((fn) => fn(me, S.cam)); };
+    controls.addEventListener('change', () => { render(); if (!copying && modeRef.current === 'free') give(); });
     const onOther = (from: object, cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null) => {
       if (from === me) return;
       if (!cam) { if (modeRef.current === 'ego') resetView(); return; }
@@ -157,6 +161,7 @@ export function Scene3D({ session, slot, which = 'online', label = '3D', viewMod
       render();
     };
     S.listeners.add(onOther);
+    freeCam.current = { give, take: () => { if (S.cam) onOther({}, S.cam); } };
     controlsRef.current = controls;
     // EGO view: orbiting is off, but the wheel still zooms along the viewing direction
     renderer.domElement.addEventListener('wheel', (e) => {
@@ -176,6 +181,7 @@ export function Scene3D({ session, slot, which = 'online', label = '3D', viewMod
     shown.current = { sweep: -1, tick: -1, points: false };
     character.current = null;
     three.current = { renderer, scene, camera, bones, joints, cloud, render };
+    if (import.meta.env.DEV) ((window as any).__cams ??= {})[which] = camera; // development aid: the cameras of the views
     resize();
     return () => { S.listeners.delete(onOther); ro.disconnect(); controls.dispose(); eyeTex.current.forEach((e) => e.tex.dispose()); eyeTex.current = []; renderer.dispose(); el.removeChild(renderer.domElement); three.current = null; };
   }, [take, which]);
@@ -277,7 +283,15 @@ export function Scene3D({ session, slot, which = 'online', label = '3D', viewMod
     return () => { cancelled = true; };
   }, [take, which, slot, showPoints, showCharacter, showEgo, ready, egoCanvas, egoFrame, egoTick, viewMode, take.shown]);
 
-  useEffect(() => { modeRef.current = viewMode; if (controlsRef.current) controlsRef.current.enabled = viewMode === 'free'; }, [viewMode, take, which]);
+  useEffect(() => {
+    modeRef.current = viewMode;
+    if (controlsRef.current) controlsRef.current.enabled = viewMode === 'free';
+    // Free view starts from one camera for all views: where the first view stands when it is switched on. A view
+    // that joins later (the offline one, when it is shown) takes the camera the others already have.
+    if (viewMode !== 'free') S.cam = null;
+    else if (which === 'online' && !S.cam) freeCam.current?.give();
+    else freeCam.current?.take();
+  }, [viewMode, take, which]);
 
   return <div className="panel scene"><div className="panel-title"><b>{label}</b>
     {onViewMode && <span className="seg">

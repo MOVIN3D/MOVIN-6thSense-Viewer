@@ -134,10 +134,9 @@ export function App() {
     const find = (r: TakeRef | null) => (r ? state.current.lib.find((x) => x.id === r.id) ?? null : null);
     const t = find(p.tracin), e = find(p.ego);
     setCurrent(keyOf(p)); state.current.current = keyOf(p);
-    session.errors = [];
     try {
-      if (t) await session.openTracin(t.name, t.files); else session.drop('tracin');
-      if (e) await session.openEgo(e.name, e.files); else session.drop('ego');
+      // both takes are read first and put on screen together: the pair that was open stays whole until then
+      await session.openPair(t ? { name: t.name, files: t.files } : null, e ? { name: e.name, files: e.files } : null);
     } catch (err) { session.status = ''; notify(`${(t ?? e)?.name}: ${(err as Error).message}`); }
   };
   /** Add take folders to the library; pairs are worked out again and the right one is put on screen. */
@@ -181,8 +180,10 @@ export function App() {
   useEffect(() => {
     // ?tracin=/@fs/C:/path/to/take does the same for a TRACIN take.
     const q = new URLSearchParams(location.search);
-    const url = q.get('ego'), turl = q.get('tracin');
-    if (!import.meta.env.DEV || (!url && !turl)) return;
+    // Either parameter may be given more than once: several recordings are then in the list, as after opening
+    // a folder that holds many.
+    const urls = q.getAll('ego'), turls = q.getAll('tracin');
+    if (!import.meta.env.DEV || (!urls.length && !turls.length)) return;
     (window as any).__session = session;
     const grabInto = (base: string, files: FolderFiles) => async (n: string) => {
       const r = await fetch(`${base}/${n}`);
@@ -193,12 +194,12 @@ export function App() {
     const lastTwo = (u: string) => u.replace(/\/$/, '').split('/').slice(-2).join('/');
     (async () => {
       const folders = new Map<string, FolderFiles>();
-      if (turl) {
+      for (const turl of turls) {
         const files: FolderFiles = new Map(), grab = grabInto(turl, files);
         for (const n of ['take.json', 'take.start.json', 'slots.idx', 'chunks.idx', 'motion.bin.zst', 'motion_offline.bin.zst', 'overlay.bin.zst', 'points.bin.zst', 'video.mp4']) await grab(n);
         folders.set(lastTwo(turl), files);
       }
-      if (url) {
+      for (const url of urls) {
         const files: FolderFiles = new Map(), grab = grabInto(url, files);
         for (const n of ['metadata.json', 'calibration.json', 'frame_map.csv', 'encode_gaps.json']) await grab(n);
         for (let k = 0; k < 500; k++) if (!(await grab(`video_live_${String(k).padStart(4, '0')}.mp4`))) break;

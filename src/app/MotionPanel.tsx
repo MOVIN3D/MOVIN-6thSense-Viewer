@@ -31,7 +31,9 @@ export function MotionPanel({ take, showOffline, onShowOffline }: { take: Tracin
     <Card size="sm" className="shrink-0 gap-2">
       <CardHeader><CardTitle><h3>Motion</h3></CardTitle></CardHeader>
       <CardContent className="flex flex-col gap-2">
-        <dl className="grid grid-cols-[4.75rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1">
+        {/* one line height for every row: a file name in the monospace font and the words "No file" would otherwise
+            make rows of slightly different heights, and the cards below would shift between takes */}
+        <dl className="grid grid-cols-[4.75rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1 leading-5">
           <dt className="flex items-center gap-1.5 text-muted-foreground"><MotionSwatch source="online" />Online</dt>
           <dd className="flex items-start gap-1.5">
             {take?.hasMotionFile ? (

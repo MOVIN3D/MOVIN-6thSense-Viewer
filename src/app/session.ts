@@ -82,45 +82,70 @@ export class Session {
 
   // ---- opening ----
 
-  async openTracin(name: string, files: FolderFiles) {
-    this.closeTracin();
+  /**
+   * Put a pair (or one take) on screen. The new takes are read first and swapped in together at the end, so
+   * the pair that was open stays on screen, whole, until the next one is ready: nothing is shown half empty
+   * in between. A request that is overtaken by a later one is dropped.
+   */
+  async openPair(t: { name: string; files: FolderFiles } | null, e: { name: string; files: FolderFiles } | null) {
+    const mine = ++this.openRequest;
+    const errors: string[] = [];
+    let pt: Awaited<ReturnType<Session['readTracin']>> | null = null, pe: Awaited<ReturnType<Session['readEgo']>> | null = null;
+    try {
+      if (t) pt = await this.readTracin(t.name, t.files, errors, () => mine === this.openRequest);
+      if (e && mine === this.openRequest) pe = await this.readEgo(e.name, e.files, errors, () => mine === this.openRequest);
+    } catch (err) {
+      pt?.decoder?.close(); pe?.decoder?.close();
+      if (mine === this.openRequest) this.setStatus('');
+      throw err;
+    }
+    if (mine !== this.openRequest) { pt?.decoder?.close(); pe?.decoder?.close(); return; } // a later request took over
+    this.closeTracin(); this.closeEgo();
+    this.tracin = pt?.take ?? null; this.tracinFiles = pt?.files ?? null; this.tracinVideo = pt?.video ?? null; this.tracinDecoder = pt?.decoder ?? null;
+    this.ego = pe?.take ?? null; this.egoFiles = pe?.files ?? null; this.egoColor = pe?.color; this.rig = pe?.rig ?? null; this.egoDecoder = pe?.decoder ?? null;
+    this.errors = errors;
+    this.afterOpen();
+  }
+  private openRequest = 0;
+  /** One take on its own (the other side is closed). */
+  openTracin(name: string, files: FolderFiles) { return this.openPair({ name, files }, this.ego && this.egoFiles ? { name: this.ego.name, files: this.egoFiles } : null); }
+  openEgo(name: string, files: FolderFiles) { return this.openPair(this.tracin && this.tracinFiles ? { name: this.tracin.name, files: this.tracinFiles } : null, { name, files }); }
+
+  /** Read a TRACIN take without touching what is on screen. */
+  private async readTracin(name: string, files: FolderFiles, errors: string[], wanted: () => boolean) {
+    const status = (m: string) => { if (wanted()) this.setStatus(m); };
     const need = (n: string) => { const f = files.get(n); return f ? fileSource(f) : undefined; };
     const slots = need('slots.idx'), chunks = need('chunks.idx');
     if (!slots || !chunks) throw new Error('A TRACIN take needs slots.idx and chunks.idx.');
     const take = new TracinTake({ takeJson: need('take.json'), takeStartJson: need('take.start.json'), slots, chunks, motion: need('motion.bin.zst'), motionOffline: need(OFFLINE_MOTION), points: need('points.bin.zst'), overlay: need('overlay.bin.zst') }, name);
-    this.setStatus(`TRACIN ${name}: reading motion`);
-    await take.open((f) => this.setStatus(`TRACIN ${name}: motion ${(f * 100).toFixed(0)}%`));
-    this.tracin = take;
-    this.tracinFiles = files;
-    const video = files.get('video.mp4');
-    if (video && video.size > 0) {
-      this.setStatus(`TRACIN ${name}: indexing video`);
+    status(`TRACIN ${name}: reading motion`);
+    await take.open((f) => status(`TRACIN ${name}: motion ${(f * 100).toFixed(0)}%`));
+    let video: Session['tracinVideo'] = null, decoder: FrameDecoder | null = null;
+    const file = files.get('video.mp4');
+    if (file && file.size > 0) {
+      status(`TRACIN ${name}: indexing video`);
       try {
-        this.tracinVideo = await indexMp4(fileSource(video));
-        if (await FrameDecoder.supported(this.tracinVideo))
-          this.tracinDecoder = new FrameDecoder([{ src: fileSource(video), index: this.tracinVideo, first: 0 }], TRACIN_COLOR);
-        else this.errors.push(`This PC cannot decode the TRACIN video codec (${this.tracinVideo.codec}).`);
-      } catch (e) { this.errors.push(`TRACIN video.mp4: ${(e as Error).message}`); }
+        video = await indexMp4(fileSource(file));
+        if (await FrameDecoder.supported(video)) decoder = new FrameDecoder([{ src: fileSource(file), index: video, first: 0 }], TRACIN_COLOR);
+        else errors.push(`This PC cannot decode the TRACIN video codec (${video.codec}).`);
+      } catch (e) { errors.push(`TRACIN video.mp4: ${(e as Error).message}`); }
     }
-    this.afterOpen();
+    return { take, files, video, decoder };
   }
-
-  async openEgo(name: string, files: FolderFiles) {
-    this.closeEgo();
+  /** Read an EGO take without touching what is on screen. */
+  private async readEgo(name: string, files: FolderFiles, errors: string[], wanted: () => boolean) {
+    const status = (m: string) => { if (wanted()) this.setStatus(m); };
     const take = new EgoTake(name, files);
-    this.setStatus(`EGO ${name}: indexing segments`);
-    await take.open((f) => this.setStatus(`EGO ${name}: segment ${(f * 100).toFixed(0)}%`));
-    this.ego = take;
-    this.egoFiles = files;
+    status(`EGO ${name}: indexing segments`);
+    await take.open((f) => status(`EGO ${name}: segment ${(f * 100).toFixed(0)}%`));
     // metadata.json says the segments are coded full range; the hardware decoder reports limited range
     // unless told otherwise, which washes the picture out. Only the range is overridden.
     const full = take.metadata?.live_encode?.range?.coded === 'full';
-    const cs: VideoColorSpaceInit | undefined = full ? { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: true } : undefined;
-    this.egoColor = cs;
-    this.rig = rigFromCalibration(take.calibration);
-    if (await FrameDecoder.supported(take.segments[0].index)) this.egoDecoder = new FrameDecoder(take.segments, cs);
-    else this.errors.push(`This PC cannot decode the EGO video codec (${take.segments[0].index.codec}).`);
-    this.afterOpen();
+    const color: VideoColorSpaceInit | undefined = full ? { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: true } : undefined;
+    let decoder: FrameDecoder | null = null;
+    if (await FrameDecoder.supported(take.segments[0].index)) decoder = new FrameDecoder(take.segments, color);
+    else errors.push(`This PC cannot decode the EGO video codec (${take.segments[0].index.codec}).`);
+    return { take, files, color, rig: rigFromCalibration(take.calibration), decoder };
   }
 
   private afterOpen() {

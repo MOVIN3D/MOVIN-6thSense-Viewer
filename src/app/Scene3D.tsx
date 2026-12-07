@@ -36,7 +36,7 @@ export const makeViewSync = (): ViewSync => ({ back: BACK_MIN, cam: null, eyes: 
 export function Scene3D({ session, slot, which = 'online', label, viewMode, sync, zoom = 1, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick }: { session: Session; slot: number; which?: 'online' | 'offline'; label?: string; viewMode: 'ego' | 'free'; sync?: ViewSync; /** how much the whole app is enlarged on screen (it is laid out at 1600 x 900 and scaled to the window) */ zoom?: number; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number }) {
   const host = useRef<HTMLDivElement>(null);
   const frustum = useRef<{ group: THREE.Group; planes: THREE.Mesh[] } | null>(null);
-  const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; render: () => void } | null>(null);
+  const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; requestRender: () => void } | null>(null);
   const take = session.tracin!;
   const viewPose = useRef<{ pos: THREE.Vector3; look: THREE.Vector3 } | null>(null);
   const defaulted = useRef(false);
@@ -65,7 +65,7 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
     t.camera.position.copy(p.pos).addScaledVector(p.look, -S.back);
     c.target.copy(p.pos).addScaledVector(p.look, 1.0);
     c.update();
-    t.render();
+    t.requestRender();
   };
 
   useEffect(() => {
@@ -154,8 +154,18 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
     fr.visible = false;
     scene.add(fr);
     frustum.current = { group: fr, planes };
-    const render = () => renderer.render(scene, camera);
+    // Camera, pose, and point cloud updates can all request a draw before the next repaint.
+    let renderFrame: number | null = null;
+    let disposed = false;
+    const requestRender = () => {
+      if (disposed || renderFrame !== null) return;
+      renderFrame = requestAnimationFrame(() => {
+        renderFrame = null;
+        renderer.render(scene, camera);
+      });
+    };
     const resize = () => {
+      if (disposed) return;
       const w = el.clientWidth, h = el.clientHeight;
       if (!w || !h) return;
       // The app is scaled to the window as a whole, so a layout pixel is `zoom` CSS pixels on screen: draw as many
@@ -163,7 +173,7 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
       renderer.setPixelRatio(Math.min(MAX_PIXEL_RATIO, Math.max(0.5, window.devicePixelRatio * zoomRef.current)));
       renderer.setSize(w, h, false);
       renderer.domElement.style.width = '100%'; renderer.domElement.style.height = '100%';
-      camera.aspect = w / h; camera.updateProjectionMatrix(); render();
+      camera.aspect = w / h; camera.updateProjectionMatrix(); requestRender();
     };
     const ro = new ResizeObserver(resize);
     fit.current = resize;
@@ -173,12 +183,12 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
     const me = {};
     let copying = false;
     const give = () => { S.cam = { pos: camera.position.clone(), target: controls.target.clone() }; S.listeners.forEach((fn) => fn(me, S.cam)); };
-    controls.addEventListener('change', () => { render(); if (!copying && modeRef.current === 'free') give(); });
+    controls.addEventListener('change', () => { requestRender(); if (!copying && modeRef.current === 'free') give(); });
     const onOther = (from: object, cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null) => {
       if (from === me) return;
       if (!cam) { if (modeRef.current === 'ego') resetView(); return; }
       copying = true; camera.position.copy(cam.pos); controls.target.copy(cam.target); controls.update(); copying = false;
-      render();
+      requestRender();
     };
     S.listeners.add(onOther);
     freeCam.current = { give, take: () => { if (S.cam) onOther({}, S.cam); } };
@@ -204,19 +214,31 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
     shown.current = { sweep: -1, tick: -1, points: false };
     cloudRoom.current = 0;
     character.current = null;
-    three.current = { renderer, scene, camera, bones, joints, cloud, render };
+    three.current = { renderer, scene, camera, bones, joints, cloud, requestRender };
     if (import.meta.env.DEV) ((window as any).__cams ??= {})[which] = camera; // development aid: the cameras of the views
     resize();
-    return () => { S.listeners.delete(onOther); ro.disconnect(); controls.dispose(); eyeTex.current.forEach((e) => e.tex.dispose()); eyeTex.current = []; renderer.dispose(); el.removeChild(renderer.domElement); three.current = null; };
+    return () => {
+      disposed = true;
+      if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+      S.listeners.delete(onOther);
+      ro.disconnect();
+      controls.dispose();
+      eyeTex.current.forEach((e) => e.tex.dispose());
+      eyeTex.current = [];
+      renderer.dispose();
+      el.removeChild(renderer.domElement);
+      three.current = null;
+    };
   }, [take, which]);
 
   // load the character the first time it is asked for (per scene)
   useEffect(() => {
-    if (!showCharacter || character.current) return;
+    const t = three.current;
+    if (!t || !showCharacter || character.current) return;
     let cancelled = false;
     makeCharacter().then((c) => {
-      const t = three.current;
-      if (cancelled || !t) return;
+      if (cancelled || three.current !== t) return;
+      c.root.visible = false;
       character.current = c;
       t.scene.add(c.root);
       setReady((n) => n + 1);
@@ -289,11 +311,11 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
     }
     const sweep = slot >= 0 ? take.slots.sweepId[slot] : -1;
     if (!showPoints || slot < 0) { t.cloud.visible = false; shown.current.sweep = -1; }
-    t.render();
+    t.requestRender();
     if (showPoints && slot >= 0 && sweep !== shown.current.sweep) take.pointsAt(slot).then((pc) => {
-      if (cancelled || !three.current) return;
+      if (cancelled || three.current !== t) return;
       shown.current.sweep = sweep;
-      if (!pc) { t.cloud.visible = false; t.render(); return; }
+      if (!pc) { t.cloud.visible = false; t.requestRender(); return; }
       // The buffers are kept and written into again: a new pair for each of the 20 sweeps a second would leave
       // megabytes of graphics memory behind until the garbage collector got to them.
       const geo = t.cloud.geometry;
@@ -318,7 +340,7 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
       for (const a of [pa, ca]) { a.clearUpdateRanges(); a.addUpdateRange(0, pc.count * 3); a.needsUpdate = true; }
       geo.setDrawRange(0, pc.count);
       t.cloud.visible = true;
-      t.render();
+      t.requestRender();
     });
     return () => { cancelled = true; };
   }, [take, which, slot, showPoints, showCharacter, showEgo, ready, egoCanvas, egoFrame, egoTick, viewMode, take.shown]);

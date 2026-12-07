@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EgoTake } from '../core/ego/take';
 import { FolderFiles, groupByFolder } from '../core/io';
 import { PairEntry, TakeRef, isAlignedExport, pairTakes, timeFromName } from '../core/pairing';
@@ -187,8 +187,17 @@ export function App() {
   }, []);
 
   // remember the 180 degree setting per device: the camera does not write it into the take
-  useEffect(() => { const id = session.ego?.deviceId; if (id) { try { setRotate(localStorage.getItem(`rot180:${id}`) === '1'); } catch { /* storage unavailable */ } } }, [session.ego]);
-  const toggleRotate = () => { const v = !rotate; setRotate(v); const id = session.ego?.deviceId; if (id) { try { localStorage.setItem(`rot180:${id}`, v ? '1' : '0'); } catch { /* ignore */ } } };
+  const E = session.ego;
+  const rotationKey = E?.deviceId ? `rot180:${E.deviceId}` : null;
+  useLayoutEffect(() => {
+    try { setRotate(rotationKey !== null && localStorage.getItem(rotationKey) === '1'); }
+    catch { setRotate(false); }
+  }, [E, rotationKey]);
+  const toggleRotate = () => {
+    const next = !rotate;
+    setRotate(next);
+    if (rotationKey) { try { localStorage.setItem(rotationKey, next ? '1' : '0'); } catch { /* storage unavailable */ } }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -230,7 +239,7 @@ export function App() {
     return `${when} · TRACIN + EGO${p.deltaSec != null ? ` (${gap(p.deltaSec)})` : ''}${p.how === 'manual' ? ' · manual' : ''}${tail}`;
   };
   const v = session.view;
-  const T = session.tracin, E = session.ego;
+  const T = session.tracin;
   const pc = T ? presenceCounts(T.slots) : null;
   // frames the camera reports as dropped; null when the take does not say
   const egoMissing: number | null = E?.metadata?.dropped_frames ?? E?.encodeGaps?.frames_dropped ?? null;

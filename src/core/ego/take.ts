@@ -1,11 +1,10 @@
-// 6thSense EGO take reader. The side-car schemas (metadata.json, frame_map.csv, encode_gaps.json) are not
-// documented, so they are parsed generically and shown, never interpreted. Frame time uses the "sample" grade
-// of PLAN 3.6.2: MP4 sample times inside each segment, segments laid end to end.
+// 6thSense EGO take reader. When frame_map.csv is unavailable or unrecognized, frame time uses the
+// "sample" grade of PLAN 3.6.2: MP4 sample times inside each segment, segments laid end to end.
 import { ByteSource, FolderFiles, fileSource } from '../io';
 import { Segment } from '../media/decoder';
 import { indexMp4 } from '../media/mp4';
 
-export const EGO_FOLDER_RE = /^ego_(\d{8})_(\d{6})_([A-Za-z0-9]{6})(?:_(\d+))?$/;
+export const EGO_FOLDER_RE = /^ego_(\d{8})_(\d{6})_([A-Za-z0-9]{6})(?:_(\d+))?(?:_aligned|_trim)*$/i;
 
 export interface EgoLayout {
   /** IMU strip width at the left edge, px */
@@ -109,6 +108,8 @@ export class EgoTake {
     else this.layout = { strip: 0, eyeWidth: Math.floor(this.width / 2), height: this.height };
 
     this.metadata = await this.readJson('metadata.json');
+    const metadataDeviceId: unknown = this.metadata?.device_id;
+    if (typeof metadataDeviceId === 'string') this.deviceId = metadataDeviceId.trim().toUpperCase() || this.deviceId;
     this.calibration = await this.readJson('calibration.json');
     this.encodeGaps = await this.readJson('encode_gaps.json');
     const fm = this.files.get('frame_map.csv');

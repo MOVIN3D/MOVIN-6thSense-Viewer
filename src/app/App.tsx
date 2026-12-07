@@ -289,6 +289,12 @@ export function App() {
   const toggleLayer = (layer: keyof typeof layers) => setLayers((previous) => ({ ...previous, [layer]: !previous[layer] }));
   const openFolder = () => pick.current?.click();
   const hasRecording = !!(T || E);
+  // true while a take is being read: the session says what it is doing in `status`
+  const reading = !!session.status;
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
+  const measureInspector = useRef<() => void>(() => {});
+  useEffect(() => { if (!reading) measureInspector.current(); }, [reading]);
 
   useLayoutEffect(() => {
     const workspace = workspaceRef.current;
@@ -302,6 +308,7 @@ export function App() {
 
     let lastHeight = 0;
     const measure = () => {
+      if (readingRef.current) return; // measured again when the take has arrived (see below)
       // Leave 16 px below the last card, with 2 px for rounded DOM measurements.
       const requiredHeight = workspace.offsetHeight - inspector.offsetHeight + content.scrollHeight + 18;
       if (requiredHeight === lastHeight) return;
@@ -314,6 +321,7 @@ export function App() {
     observer.observe(inspector);
     observer.observe(content);
     measure();
+    measureInspector.current = measure;
     return () => observer.disconnect();
   }, [hasRecording]);
 
@@ -368,7 +376,10 @@ export function App() {
         ) : (
           <main className="workspace-main">
             <div className="views">
-              <section className={`quad ${T && E ? 'paired' : ''}`} aria-label="Recording views">
+              {/* A take that is being read keeps its panel, empty: the entry on screen says which takes are coming.
+                  Otherwise the other panel would fill the space and jump back when the take arrives. */}
+              <section className={`quad ${(T || cur?.tracin) && (E || cur?.ego) ? 'paired' : ''}`} aria-label="Recording views">
+                {!T && cur?.tracin && <Card size="sm" className="panel scene" aria-busy="true"><CardHeader className="panel-title"><CardTitle className="flex items-center gap-1.5"><Box className="size-3.5 text-muted-foreground" aria-hidden="true" /><h2>TRACIN</h2></CardTitle></CardHeader></Card>}
                 {T && <Card size="sm" className="panel scene">
                   <CardHeader className="panel-title" title={T.name}>
                     <CardTitle className="flex items-center gap-1.5"><Box className="size-3.5 text-muted-foreground" aria-hidden="true" /><h2>TRACIN</h2></CardTitle>
@@ -396,6 +407,7 @@ export function App() {
                 </Card>}
                 {E && <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
                   tools={<LayerToggle label="Rotate 180°" checked={rotate} onChange={toggleRotate} />} />}
+                {!E && cur?.ego && <Card size="sm" className="panel video ego" aria-busy="true"><CardHeader className="panel-title"><CardTitle><h2>EGO stereo</h2></CardTitle></CardHeader></Card>}
               </section>
               <aside ref={inspectorRef} className="side" aria-labelledby="inspector-title">
                 <div ref={inspectorContentRef} className="inspector-content">

@@ -34,7 +34,8 @@ async function classify(folders: Map<string, FolderFiles>, batch: number): Promi
   for (const [folder, files] of folders) {
     const name = folder.split('/').pop() || folder || '(selected folder)';
     const kind = files.has('slots.idx') && files.has('chunks.idx') ? 'tracin' : EgoTake.isEgoFolder(files) ? 'ego' : null;
-    if (kind) out.push({ kind, id: `${kind}:${name}`, name, files, startMs: await startOf(kind, name, files), batch });
+    // the id is the whole path: two recordings may hold take folders of the same name
+    if (kind) out.push({ kind, id: `${kind}:${folder || name}`, name, parent: folder.split('/').slice(-2, -1)[0] ?? '', files, startMs: await startOf(kind, name, files), batch });
   }
   return out;
 }
@@ -162,18 +163,20 @@ export function App() {
       if (r.ok && !(r.headers.get('content-type') ?? '').includes('text/html')) files.set(n, new File([await r.blob()], n));
       return files.has(n);
     };
+    // the take folder and the folder it lies in, as a folder picked by hand would give them
+    const lastTwo = (u: string) => u.replace(/\/$/, '').split('/').slice(-2).join('/');
     (async () => {
       const folders = new Map<string, FolderFiles>();
       if (turl) {
         const files: FolderFiles = new Map(), grab = grabInto(turl, files);
         for (const n of ['take.json', 'take.start.json', 'slots.idx', 'chunks.idx', 'motion.bin.zst', 'motion_offline.bin.zst', 'overlay.bin.zst', 'points.bin.zst', 'video.mp4']) await grab(n);
-        folders.set(turl.replace(/\/$/, '').split('/').pop()!, files);
+        folders.set(lastTwo(turl), files);
       }
       if (url) {
         const files: FolderFiles = new Map(), grab = grabInto(url, files);
         for (const n of ['metadata.json', 'calibration.json', 'frame_map.csv', 'encode_gaps.json']) await grab(n);
         for (let k = 0; k < 500; k++) if (!(await grab(`video_live_${String(k).padStart(4, '0')}.mp4`))) break;
-        folders.set(url.split('/').pop()!, files);
+        folders.set(lastTwo(url), files);
       }
       await addFolders(folders);
     })();
@@ -215,7 +218,9 @@ export function App() {
   const egoChoices = cur?.tracin ? lib.filter((x) => x.kind === 'ego' && isAlignedExport(x.name) === isAlignedExport(cur.tracin!.name)) : [];
   const exported = (p: PairEntry) => !!p.tracin && lib.some((x) => x.kind === 'tracin' && x.name === `${p.tracin!.name}_aligned`);
   const entryLabel = (p: PairEntry) => {
-    const one = p.tracin ?? p.ego!, when = one.startMs != null ? stamp(one.startMs) : one.name;
+    // the folder the takes lie in comes first: that is the name people know the recording by
+    const one = p.tracin ?? p.ego!, stampOrName = one.startMs != null ? stamp(one.startMs) : one.name;
+    const when = one.parent ? `${one.parent} · ${stampOrName}` : stampOrName;
     if (!p.tracin || !p.ego) return `${when} · ${p.tracin ? 'TRACIN' : 'EGO'} only`;
     const tail = isAlignedExport(one.name) ? ' · aligned export' : exported(p) ? ' · ✓ exported' : '';
     return `${when} · TRACIN + EGO${p.deltaSec != null ? ` (${gap(p.deltaSec)})` : ''}${p.how === 'manual' ? ' · manual' : ''}${tail}`;

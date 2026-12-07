@@ -52,6 +52,12 @@ describe('pairTakes', () => {
     const close = { ...ref('ego', 'ego_20261201_142752_AA'), batch: 3 };
     expect(pairTakes([t, e, close], {}, 60, kept)[0]).toMatchObject({ ego: { id: close.id }, how: 'time' });
   });
+  it('of two recordings with the same start, each TRACIN goes with the EGO of its own folder', () => {
+    const at = (kind: 'tracin' | 'ego', parent: string): TakeRef => ({ ...ref(kind, kind === 'tracin' ? 'R1_20261201_195623' : 'ego_20261201_195626_1690CC'), id: `${kind}:${parent}`, parent });
+    const p = pairTakes([at('tracin', 'A'), at('ego', 'B'), at('ego', 'A'), at('tracin', 'B')]);
+    expect(p.map((x) => [x.tracin!.parent, x.ego!.parent])).toEqual([['A', 'A'], ['B', 'B']]);
+  });
+
   it('aligned exports pair among themselves', () => {
     const p = pairTakes([ref('tracin', 'take_20261130-195051'), ref('ego', 'ego_20261130_195052_AA'), ref('tracin', 'take_20261130-195051_aligned'), ref('ego', 'ego_20261130_195052_AA_aligned')]);
     expect(p.map((x) => [x.tracin!.name, x.ego!.name])).toEqual([

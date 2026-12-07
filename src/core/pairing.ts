@@ -5,6 +5,8 @@ export interface TakeRef {
   /** unique within the library */
   id: string;
   name: string;
+  /** name of the folder the take folder lies in ('' when unknown): what people call the recording */
+  parent?: string;
   /** recording start, ms since epoch; null when neither the folder name nor the metadata says */
   startMs: number | null;
   /** takes opened in one go (one Open folder or one drop) share a batch number */
@@ -53,7 +55,9 @@ export function pairTakes(takes: TakeRef[], manual: Record<string, string> = {},
     const E = takes.filter((x) => x.kind === 'ego' && isAlignedExport(x.name) === aligned && !usedE.has(x.id));
     const cand: { t: TakeRef; e: TakeRef; d: number }[] = [];
     for (const t of T) for (const e of E) { const d = delta(t, e); if (d != null && Math.abs(d) <= toleranceSec) cand.push({ t, e, d: Math.abs(d) }); }
-    cand.sort((a, b) => a.d - b.d);
+    // nearest start first; of equally near ones, the two that lie in the same folder belong together
+    const apart = (c: { t: TakeRef; e: TakeRef }) => (c.t.parent && c.t.parent === c.e.parent ? 0 : 1);
+    cand.sort((a, b) => a.d - b.d || apart(a) - apart(b));
     for (const c of cand) if (!usedT.has(c.t.id) && !usedE.has(c.e.id)) add(c.t, c.e, 'time');
     for (const [tid, eid] of Object.entries(kept)) {
       const t = T.find((x) => x.id === tid), e = E.find((x) => x.id === eid);

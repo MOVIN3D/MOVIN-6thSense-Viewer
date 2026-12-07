@@ -3,3 +3,6 @@ dist/
 *.log
 sample-data/
 release/
+
+# internal development plan: kept locally, not part of the public repository
+PLAN.md

@@ -1,6 +1,6 @@
 ﻿# MOVIN × 6thSense Viewer
 
-A viewer that shows a MOVIN TRACIN-R1 take and a 6thSense EGO take on one time axis, lets you line the two up frame by frame, and writes the aligned pair out. The plan and the reasons behind the design are in [PLAN.md](PLAN.md) (Korean).
+A viewer that shows a MOVIN TRACIN-R1 take and a 6thSense EGO take on one time axis, lets you line the two up frame by frame, and writes the aligned pair out.
 
 ## Run
 
@@ -32,7 +32,7 @@ GitHub Actions (`.github/workflows/build.yml`) does the same on both platforms. 
 2. Line the two takes up in the **Alignment** panel on the right.
    - `[` and `]` (or the ◀ ▶ buttons) start EGO one frame earlier or later; with Shift, ten frames. TRACIN stays where it is.
    - **Confirm & trim** locks the offset and keeps only the part the two takes share. **Edit** unlocks it again. The source files are never changed.
-   - **Export…** writes both takes, trimmed, as two take folders in their own formats (`<name>_aligned`). Video is copied without re-encoding. The format is described in [docs/ALIGNED_EXPORT_SPEC.md](docs/ALIGNED_EXPORT_SPEC.md) (Korean).
+   - **Export…** writes both takes, trimmed, as two take folders in their own formats (`<name>_aligned`). Video is copied without re-encoding. The format is described in [docs/ALIGNED_EXPORT_SPEC.md](docs/ALIGNED_EXPORT_SPEC.md).
 3. To export only a part, set **In** and **Out** at the playhead (`I`, `O`) or drag the edges on the timeline.
 4. Playback: Space plays and pauses, ←/→ step one frame (Shift: ten), Ctrl+←/→ jump one second, Home/End go to the start and end of the common part. Ctrl+Z / Ctrl+Y undo and redo.
 

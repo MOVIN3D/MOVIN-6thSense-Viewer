@@ -283,7 +283,7 @@ export function App() {
             </select></label>
           )}
         </>}
-        <span className="muted">{session.status}</span>
+        <span className="muted status" title={session.status}>{session.status}</span>
       </header>
 
       {!T && !E ? (
@@ -316,27 +316,29 @@ export function App() {
                 tools={<label><input type="checkbox" checked={rotate} onChange={toggleRotate} />rotate 180°</label>} /> : <div className="panel ego" />}
             </div>
             <div className="side">
-              {T && <div className="panel info">
+              {/* The panels of a take stay in place, with dashes, while the take is being read: the entry on screen
+                  says which takes are coming. Otherwise the whole column would jump on every change of take. */}
+              {(T || cur?.tracin) && <div className="panel info">
                 <div className="panel-title"><b>TRACIN</b></div>
                 <table className="kv"><tbody>
-                  <tr><th>File</th><td>{T.name}{T.complete ? '' : ' (unfinished)'}</td></tr>
-                  <tr><th>Device</th><td>{T.meta?.app?.name ?? '–'} {T.meta?.app?.version ?? ''}</td></tr>
-                  <tr><th>Recorded</th><td>{T.meta?.started_at ? new Date(T.meta.started_at).toLocaleString('en-CA', { hour12: false }) : '–'}</td></tr>
-                  <tr><th>Length</th><td>{T.slotCount} frame · {T.duration.toFixed(2)} s</td></tr>
+                  <tr><th>File</th><td>{T ? `${T.name}${T.complete ? '' : ' (unfinished)'}` : cur!.tracin!.name}</td></tr>
+                  <tr><th>Device</th><td>{T ? `${T.meta?.app?.name ?? '–'} ${T.meta?.app?.version ?? ''}` : '–'}</td></tr>
+                  <tr><th>Recorded</th><td>{T?.meta?.started_at ? new Date(T.meta.started_at).toLocaleString('en-CA', { hour12: false }) : '–'}</td></tr>
+                  <tr><th>Length</th><td>{T ? `${T.slotCount} frame · ${T.duration.toFixed(2)} s` : '–'}</td></tr>
                   <tr><th>Frame rate</th><td>60 fps</td></tr>
-                  <tr><th>Missing</th><td className={pc!.image < T.slotCount || tq!.noPose ? 'warn' : ''}>video {T.slotCount - pc!.image} · pose {tq!.noPose}</td></tr>
+                  <tr><th>Missing</th><td className={T && (pc!.image < T.slotCount || tq!.noPose) ? 'warn' : ''}>{T ? `video ${T.slotCount - pc!.image} · pose ${tq!.noPose}` : '–'}</td></tr>
                 </tbody></table>
               </div>}
-              {T && <MotionPanel take={T} showOffline={showOffline} onShowOffline={setShowOffline} />}
-              {E && <div className="panel info">
+              {(T || cur?.tracin) && <MotionPanel take={T} showOffline={showOffline} onShowOffline={setShowOffline} />}
+              {(E || cur?.ego) && <div className="panel info">
                 <div className="panel-title"><b>EGO</b></div>
                 <table className="kv"><tbody>
-                  <tr><th>File</th><td>{E.name}</td></tr>
-                  <tr><th>Device</th><td>{E.deviceId ?? '–'} · fw {E.metadata?.fw ?? '–'}</td></tr>
-                  <tr><th>Recorded</th><td>{E.metadata?.start_time ? new Date(E.metadata.start_time).toLocaleString('en-CA', { hour12: false }) : '–'}</td></tr>
-                  <tr><th>Length</th><td>{E.frameCount} frame · {E.duration.toFixed(2)} s</td></tr>
-                  <tr><th>Frame rate</th><td>{(1 / E.period).toFixed(2)} fps</td></tr>
-                  <tr><th>Missing</th><td className={egoMissing ? 'warn' : ''}>frame {egoMissing ?? '–'}{E.metadata?.truncated ? ' · truncated' : ''}</td></tr>
+                  <tr><th>File</th><td>{E ? E.name : cur!.ego!.name}</td></tr>
+                  <tr><th>Device</th><td>{E ? `${E.deviceId ?? '–'} · fw ${E.metadata?.fw ?? '–'}` : '–'}</td></tr>
+                  <tr><th>Recorded</th><td>{E?.metadata?.start_time ? new Date(E.metadata.start_time).toLocaleString('en-CA', { hour12: false }) : '–'}</td></tr>
+                  <tr><th>Length</th><td>{E ? `${E.frameCount} frame · ${E.duration.toFixed(2)} s` : '–'}</td></tr>
+                  <tr><th>Frame rate</th><td>{E ? `${(1 / E.period).toFixed(2)} fps` : '–'}</td></tr>
+                  <tr><th>Missing</th><td className={egoMissing ? 'warn' : ''}>{E ? `frame ${egoMissing ?? '–'}${E.metadata?.truncated ? ' · truncated' : ''}` : '–'}</td></tr>
                 </tbody></table>
               </div>}
               {E && HANDS && <HandsPanel session={session} flip={rotate} show={showHands} onShow={setShowHands} takeFingers={takeFingers} onTakeFingers={setTakeFingers} notify={notify} />}

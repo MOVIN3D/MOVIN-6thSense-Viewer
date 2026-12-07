@@ -561,6 +561,9 @@ export class TracinTake {
       return raw.length === c.rawBytes ? splitRecords(raw) : null;
     } catch { return null; }
   }
+  get hasMotionFile() { return !!this.files.motion; }
+  /** true when the folder has an offline motion file, whether or not it fits the take */
+  get hasOfflineFile() { return !!this.files.motionOffline; }
   /** The take's own motion as the views draw it (with the polished fingers, when those are shown). */
   get online(): MotionView { return { joints: this.shown?.joints ?? this.joints, rot: this.shown?.rot ?? this.rot, headRot: this.headRot, boneOffsets: this.boneOffsets }; }
 

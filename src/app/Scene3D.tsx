@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { PARENTS, isLeftBone, isRightBone, viewHasPose } from '../core/tracin/take';
-import { MOTION_COLORS, MotionChoice } from './VideoPanels';
+import { MOTION_COLORS } from './VideoPanels';
 import { Session } from './session';
 import { Character, makeCharacter, poseCharacter } from './character';
 
@@ -13,19 +13,27 @@ const MOUNT_PITCH = 0.6;
 /** nearest the EGO view comes to the EGO camera (metres behind it) */
 const BACK_MIN = 0.2;
 
+/**
+ * What 3D views that stand side by side share, so that they show the same thing from the same place: how far
+ * behind the EGO camera they sit, and where the free camera is. A view tells the others when it moved.
+ */
+export interface ViewSync { back: number; listeners: Set<(from: object, cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null) => void> }
+export const makeViewSync = (): ViewSync => ({ back: BACK_MIN, listeners: new Set() });
+
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
-export function Scene3D({ session, slot, motions, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; motions: MotionChoice; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
+/** One 3D view of one motion of the take (`which`): its own, or the offline one. */
+export function Scene3D({ session, slot, which = 'online', label = '3D', viewMode, onViewMode, sync, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; which?: 'online' | 'offline'; label?: string; viewMode: 'ego' | 'free'; onViewMode?: (m: 'ego' | 'free') => void; sync?: ViewSync; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   const frustum = useRef<{ group: THREE.Group; planes: THREE.Mesh[] } | null>(null);
-  const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; skel: Record<'online' | 'offline', { bones: THREE.LineSegments; joints: THREE.Points }>; cloud: THREE.Points; render: () => void } | null>(null);
+  const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; render: () => void } | null>(null);
   const take = session.tracin!;
   const viewPose = useRef<{ pos: THREE.Vector3; look: THREE.Vector3 } | null>(null);
   const defaulted = useRef(false);
-  const [viewMode, setViewMode] = useState<'ego' | 'free'>('ego');
   const controlsRef = useRef<OrbitControls | null>(null);
   // metres behind the EGO camera; the wheel changes it in EGO view. Starts as close as the wheel goes, which
   // leaves just the hands in the picture, as the wearer sees them.
-  const back = useRef(BACK_MIN);
+  const ownSync = useRef<ViewSync | null>(null);
+  const S = sync ?? (ownSync.current ??= makeViewSync());
   const modeRef = useRef<'ego' | 'free'>('ego');
   // what the scene currently holds, so that playback only redoes what changed
   const shown = useRef({ sweep: -1, tick: -1, points: false });
@@ -36,7 +44,7 @@ export function Scene3D({ session, slot, motions, showPoints, showCharacter, sho
   const resetView = () => {
     const t = three.current, c = controlsRef.current, p = viewPose.current;
     if (!t || !c || !p) return;
-    t.camera.position.copy(p.pos).addScaledVector(p.look, -back.current);
+    t.camera.position.copy(p.pos).addScaledVector(p.look, -S.back);
     c.target.copy(p.pos).addScaledVector(p.look, 1.0);
     c.update();
     t.render();
@@ -73,8 +81,8 @@ export function Scene3D({ session, slot, motions, showPoints, showCharacter, sho
       scene.add(dir);
     }
     const nSeg = 53; // bones 2..54
-    // one line skeleton per motion of the take (its own, and the offline one), each in its own colours
-    const makeSkeleton = (which: 'online' | 'offline') => {
+    // the line skeleton, in the colours of the motion this view shows
+    const makeSkeleton = () => {
       const pal = MOTION_COLORS[which];
       const boneGeo = new THREE.BufferGeometry();
       boneGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nSeg * 6), 3));
@@ -94,7 +102,7 @@ export function Scene3D({ session, slot, motions, showPoints, showCharacter, sho
       scene.add(joints);
       return { bones, joints };
     };
-    const skel = { online: makeSkeleton('online'), offline: makeSkeleton('offline') };
+    const { bones, joints } = makeSkeleton();
     const cloudGeo = new THREE.BufferGeometry();
     const cloudMat = new THREE.PointsMaterial({ size: 0.02, vertexColors: true });
     // Points closer to the viewing camera than CLIP_NEAR are not drawn: up close they turn into large
@@ -137,14 +145,26 @@ export function Scene3D({ session, slot, motions, showPoints, showCharacter, sho
     };
     const ro = new ResizeObserver(resize);
     ro.observe(el);
-    controls.addEventListener('change', render);
+    // views side by side move together: a free camera moved here is copied by the others, and the distance
+    // behind the EGO camera is one number for all of them
+    const me = {};
+    let copying = false;
+    controls.addEventListener('change', () => { render(); if (!copying && modeRef.current === 'free') S.listeners.forEach((fn) => fn(me, { pos: camera.position, target: controls.target })); });
+    const onOther = (from: object, cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null) => {
+      if (from === me) return;
+      if (!cam) { if (modeRef.current === 'ego') resetView(); return; }
+      copying = true; camera.position.copy(cam.pos); controls.target.copy(cam.target); controls.update(); copying = false;
+      render();
+    };
+    S.listeners.add(onOther);
     controlsRef.current = controls;
     // EGO view: orbiting is off, but the wheel still zooms along the viewing direction
     renderer.domElement.addEventListener('wheel', (e) => {
       if (modeRef.current !== 'ego') return;
       e.preventDefault();
-      back.current = Math.max(BACK_MIN, Math.min(12, back.current * Math.exp(e.deltaY * 0.0012)));
+      S.back = Math.max(BACK_MIN, Math.min(12, S.back * Math.exp(e.deltaY * 0.0012)));
       resetView();
+      S.listeners.forEach((fn) => fn(me, null));
     }, { passive: false });
     // The EGO pictures in the scene are small: a 480 x 300 copy is uploaded instead of the 1920 x 1200 panel canvas.
     eyeTex.current = planes.map((plane) => {
@@ -155,10 +175,10 @@ export function Scene3D({ session, slot, motions, showPoints, showCharacter, sho
     });
     shown.current = { sweep: -1, tick: -1, points: false };
     character.current = null;
-    three.current = { renderer, scene, camera, skel, cloud, render };
+    three.current = { renderer, scene, camera, bones, joints, cloud, render };
     resize();
-    return () => { ro.disconnect(); controls.dispose(); eyeTex.current.forEach((e) => e.tex.dispose()); eyeTex.current = []; renderer.dispose(); el.removeChild(renderer.domElement); three.current = null; };
-  }, [take]);
+    return () => { S.listeners.delete(onOther); ro.disconnect(); controls.dispose(); eyeTex.current.forEach((e) => e.tex.dispose()); eyeTex.current = []; renderer.dispose(); el.removeChild(renderer.domElement); three.current = null; };
+  }, [take, which]);
 
   // load the character the first time it is asked for (per scene)
   useEffect(() => {
@@ -172,38 +192,31 @@ export function Scene3D({ session, slot, motions, showPoints, showCharacter, sho
       setReady((n) => n + 1);
     }).catch((e) => session.errors.push(`Character: ${(e as Error).message}`));
     return () => { cancelled = true; };
-  }, [take, showCharacter]);
+  }, [take, which, showCharacter]);
 
   useEffect(() => {
     const t = three.current;
     if (!t) return;
     let cancelled = false;
     const dz = take.originShiftZ; // old-origin takes are shown at the new origin
-    // The motions on screen. The first one shown is the main one: the character wears it, and the EGO camera
-    // and the EGO view follow its head. The other one stays a line skeleton.
-    const views = { online: take.online, offline: take.offline };
-    const on = { online: motions.online, offline: motions.offline && !!take.offline };
-    const mainKey = !on.online && on.offline ? 'offline' : 'online';
-    const main = views[mainKey]!;
+    // the motion this view shows: the character wears it, and the EGO camera and the EGO view follow its head
+    const main = (which === 'offline' ? take.offline : null) ?? take.online;
     const has = viewHasPose(main, slot);
     // no pose: draw nothing instead of holding the last one. The character replaces the line skeleton.
     const ch = character.current;
-    const withChar = showCharacter && !!ch && on[mainKey];
+    const withChar = showCharacter && !!ch;
     if (ch) ch.root.visible = withChar && poseCharacter(ch, main, slot, take.originShiftZ);
-    for (const which of ['online', 'offline'] as const) {
-      const m = views[which], sk = t.skel[which];
-      const draw = !!m && on[which] && viewHasPose(m, slot) && !(withChar && which === mainKey);
-      sk.bones.visible = sk.joints.visible = draw;
-      if (!draw) continue;
-      const j = m!.joints.subarray(slot * 165, slot * 165 + 165);
-      const bp = sk.bones.geometry.getAttribute('position') as THREE.BufferAttribute;
+    t.bones.visible = t.joints.visible = has && !withChar;
+    if (has) {
+      const j = main.joints.subarray(slot * 165, slot * 165 + 165);
+      const bp = t.bones.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let b = 2, k = 0; b < 55; b++, k++) {
         const p = PARENTS[b];
         bp.setXYZ(k * 2, j[p * 3], j[p * 3 + 1], j[p * 3 + 2] + dz);
         bp.setXYZ(k * 2 + 1, j[b * 3], j[b * 3 + 1], j[b * 3 + 2] + dz);
       }
       bp.needsUpdate = true;
-      const jp = sk.joints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const jp = t.joints.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let b = 1; b < 55; b++) jp.setXYZ(b, j[b * 3], j[b * 3 + 1], j[b * 3 + 2] + dz);
       jp.setXYZ(0, j[3], j[4], j[5] + dz);
       jp.needsUpdate = true;
@@ -262,13 +275,13 @@ export function Scene3D({ session, slot, motions, showPoints, showCharacter, sho
       t.render();
     });
     return () => { cancelled = true; };
-  }, [take, slot, motions, showPoints, showCharacter, showEgo, ready, egoCanvas, egoFrame, egoTick, viewMode, take.shown]);
+  }, [take, which, slot, showPoints, showCharacter, showEgo, ready, egoCanvas, egoFrame, egoTick, viewMode, take.shown]);
 
-  useEffect(() => { modeRef.current = viewMode; if (controlsRef.current) controlsRef.current.enabled = viewMode === 'free'; }, [viewMode, take]);
+  useEffect(() => { modeRef.current = viewMode; if (controlsRef.current) controlsRef.current.enabled = viewMode === 'free'; }, [viewMode, take, which]);
 
-  return <div className="panel scene"><div className="panel-title"><b>3D</b>
-    <span className="seg">
-      <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => setViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</button>
-      <button className={viewMode === 'free' ? 'on' : ''} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free view</button>
-    </span>{slot >= 0 && !take.hasPose(slot) ? 'no pose' : ''}<span className="tools">{tools}</span></div><div className="scene-host" ref={host} /></div>;
+  return <div className="panel scene"><div className="panel-title"><b>{label}</b>
+    {onViewMode && <span className="seg">
+      <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => onViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</button>
+      <button className={viewMode === 'free' ? 'on' : ''} onClick={() => onViewMode('free')} title="Orbit freely with the mouse">Free view</button>
+    </span>}{slot >= 0 && !viewHasPose((which === 'offline' ? take.offline : null) ?? take.online, slot) ? 'no pose' : ''}<span className="tools">{tools}</span></div><div className="scene-host" ref={host} /></div>;
 }

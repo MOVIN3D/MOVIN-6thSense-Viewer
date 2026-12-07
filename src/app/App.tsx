@@ -7,7 +7,7 @@ import { AlignPanel } from './AlignPanel';
 import { HandsPanel } from './HandsPanel';
 import { MotionPanel } from './MotionPanel';
 import { Notices } from './Notices';
-import { Scene3D } from './Scene3D';
+import { Scene3D, makeViewSync } from './Scene3D';
 import { Timeline } from './Timeline';
 import { EgoStereo, TracinVideo } from './VideoPanels';
 import { PT, Session } from './session';
@@ -81,8 +81,11 @@ export function App() {
   const entries = useMemo(() => pairTakes(lib, manual, 60, kept), [lib, manual, kept]);
   const [toast, setToast] = useState('');
   const [layers, setLayers] = useState({ skeleton: true, contour: true, keypoints: true, points: false, character: false, ego: false });
-  // a take that comes with an offline motion shows both until told otherwise
-  const [motions, setMotions] = useState({ online: true, offline: true });
+  // a take that comes with an offline motion shows it next to its own until told otherwise
+  const [showOffline, setShowOffline] = useState(true);
+  // the 3D views (one, or two side by side) share the view mode and the camera
+  const [viewMode, setViewMode] = useState<'ego' | 'free'>('ego');
+  const viewSync = useMemo(makeViewSync, []);
   const [rotate, setRotate] = useState(false);
   const [showHands, setShowHands] = useState(true);
   const [takeFingers, setTakeFingers] = useState(false);
@@ -230,6 +233,14 @@ export function App() {
     return { noPose, lost };
   }, [T]);
 
+  const split = !!T?.offline && showOffline;
+  const scene3d = { session, slot: v.slot, viewMode, sync: viewSync, showPoints: layers.points, showCharacter: layers.character, showEgo: layers.ego, egoCanvas: E ? egoView.canvas : null, egoFrame: v.egoFrame, egoTick: egoView.tick };
+  const sceneTools = <>
+    <label title="Show the motion on the MOVIN character, with the recorded person's bone lengths"><input type="checkbox" checked={layers.character} onChange={() => setLayers({ ...layers, character: !layers.character })} />character</label>
+    <label><input type="checkbox" checked={layers.points} onChange={() => setLayers({ ...layers, points: !layers.points })} />points</label>
+    {E && <label title="The EGO camera and its pictures on the head"><input type="checkbox" checked={layers.ego} onChange={() => setLayers({ ...layers, ego: !layers.ego })} />ego</label>}
+  </>;
+
   return (
     <div className="stage" style={{ width: 1600 * scale, height: 900 * scale }}>
     <div className={`app ${dropping ? 'dropping' : ''}`} style={{ transform: `scale(${scale})` }}
@@ -267,13 +278,12 @@ export function App() {
           <div className="views">
             <div className="quad">
               {/* each panel carries its own view options in its title bar */}
-              {T ? <Scene3D session={session} slot={v.slot} motions={motions} showPoints={layers.points} showCharacter={layers.character} showEgo={layers.ego} egoCanvas={E ? egoView.canvas : null} egoFrame={v.egoFrame} egoTick={egoView.tick}
-                tools={<>
-                  <label title="Show the motion on the MOVIN character, with the recorded person's bone lengths"><input type="checkbox" checked={layers.character} onChange={() => setLayers({ ...layers, character: !layers.character })} />character</label>
-                  <label><input type="checkbox" checked={layers.points} onChange={() => setLayers({ ...layers, points: !layers.points })} />points</label>
-                  {E && <label title="The EGO camera and its pictures on the head"><input type="checkbox" checked={layers.ego} onChange={() => setLayers({ ...layers, ego: !layers.ego })} />ego</label>}
-                </>} /> : <div className="panel" />}
-              {T ? <TracinVideo session={session} slot={v.slot} sample={v.sample} layers={layers} motions={motions} focused={false} onFocus={() => {}}
+              {/* one 3D view, or two side by side when the offline motion is shown: the view mode sits on the first, the layers on the last */}
+              {T ? <div className={`split ${split ? 'two' : ''}`}>
+                <Scene3D key="online" {...scene3d} which="online" label={split ? '3D · Online' : '3D'} onViewMode={setViewMode} tools={split ? null : sceneTools} />
+                {split && <Scene3D key="offline" {...scene3d} which="offline" label="3D · Offline" tools={sceneTools} />}
+              </div> : <div className="panel" />}
+              {T ? <TracinVideo session={session} slot={v.slot} sample={v.sample} layers={layers} motions={{ online: true, offline: split }} focused={false} onFocus={() => {}}
                 tools={<>
                   <label><input type="checkbox" checked={layers.skeleton} onChange={() => setLayers({ ...layers, skeleton: !layers.skeleton })} />skeleton</label>
                   <label><input type="checkbox" checked={layers.contour} onChange={() => setLayers({ ...layers, contour: !layers.contour })} />contour</label>
@@ -294,7 +304,7 @@ export function App() {
                   <tr><th>Missing</th><td className={pc!.image < T.slotCount || tq!.noPose ? 'warn' : ''}>video {T.slotCount - pc!.image} · pose {tq!.noPose}</td></tr>
                 </tbody></table>
               </div>}
-              {T?.offline && <MotionPanel take={T} slot={v.slot} motions={motions} onChange={setMotions} />}
+              {T && <MotionPanel take={T} showOffline={showOffline} onShowOffline={setShowOffline} />}
               {E && <div className="panel info">
                 <div className="panel-title"><b>EGO</b></div>
                 <table className="kv"><tbody>

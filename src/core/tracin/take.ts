@@ -395,8 +395,49 @@ export interface TracinFiles {
   slots: ByteSource;
   chunks: ByteSource;
   motion?: ByteSource;
+  /** the same motion worked over offline (`motion_offline.bin.zst`), when the take folder has one */
+  motionOffline?: ByteSource;
   points?: ByteSource;
   overlay?: ByteSource;
+}
+
+/** File name of the offline motion inside a take folder. */
+export const OFFLINE_MOTION = 'motion_offline.bin.zst';
+/** `schema` of the mark an offline motion file carries after its last record (see offlineMark). */
+export const OFFLINE_SCHEMA = 'movin.motion_offline/1';
+
+/** One motion of a take, per slot: what the views draw. */
+export interface MotionView {
+  /** world joint positions (55 x 3), NaN when there is no pose */
+  joints: Float32Array;
+  /** rotations of Pose.rot (55 x 4) */
+  rot: Float32Array;
+  /** world rotation of the Head bone, column-major 3x3 */
+  headRot: Float32Array;
+  boneOffsets: Float32Array | null;
+}
+export const viewHasPose = (m: MotionView, slot: number) => slot >= 0 && slot * 165 < m.joints.length && !Number.isNaN(m.joints[slot * 165]);
+
+/**
+ * The mark of an offline motion file: a zstd skippable frame (magic 0x184D2A50, u32 length, then UTF-8 JSON)
+ * that follows the last record frame. zstd decoders skip it and chunks.idx does not point at it, so the file
+ * reads like any motion file. The JSON has `schema` = OFFLINE_SCHEMA and says what made the file.
+ */
+export function offlineMark(json: Record<string, unknown>): Uint8Array {
+  const body = new TextEncoder().encode(JSON.stringify({ schema: OFFLINE_SCHEMA, ...json }));
+  const out = new Uint8Array(8 + body.length), dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x184d2a50, true); dv.setUint32(4, body.length, true);
+  out.set(body, 8);
+  return out;
+}
+/** The JSON of a mark at the start of `tail` (the bytes after the last record frame), or null. */
+export function parseOfflineMark(tail: Uint8Array): Record<string, unknown> | null {
+  if (tail.length < 8) return null;
+  const dv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  if ((dv.getUint32(0, true) & 0xfffffff0) >>> 0 !== 0x184d2a50) return null;
+  const n = dv.getUint32(4, true);
+  if (8 + n > tail.length) return null;
+  try { const j = JSON.parse(new TextDecoder().decode(tail.subarray(8, 8 + n))); return j && j.schema === OFFLINE_SCHEMA ? j : null; } catch { return null; }
 }
 
 export class TracinTake {
@@ -417,6 +458,10 @@ export class TracinTake {
   shown: { rot: Float32Array; joints: Float32Array } | null = null;
   /** skeleton offsets of the take (55 x 3): those of the last pose, as the BVH export does; null without poses */
   boneOffsets: Float32Array | null = null;
+  /** the offline motion of the take, when its folder has one that fits this take */
+  offline: MotionView | null = null;
+  /** what the offline motion file says about itself (its mark); null when it carries none */
+  offlineInfo: Record<string, unknown> | null = null;
   warnings: string[] = [];
   /** dz added to world z so that an old-origin take uses the new origin (0 for new takes) */
   originShiftZ = 0;
@@ -477,7 +522,47 @@ export class TracinTake {
       }
       onProgress?.(++done / motionChunks.length);
     }
+    if (this.files.motionOffline) await this.openOffline(this.files.motionOffline, motionChunks);
   }
+
+  /**
+   * The offline motion is the take's motion file with other values in its records: the same record frames at
+   * the same places, so chunks.idx serves both. A file that does not fit is left out, with a warning.
+   */
+  private async openOffline(src: ByteSource, motionChunks: ChunkEntry[]) {
+    const n = this.slots.count, end = motionChunks.reduce((m, c) => Math.max(m, c.fileOffset + c.compressedBytes), 0);
+    if (src.size < end) { this.warn(`${OFFLINE_MOTION} is shorter than motion.bin.zst: not the offline motion of this take; left out.`); return; }
+    const m: MotionView = { joints: new Float32Array(n * 165).fill(NaN), rot: new Float32Array(n * BONE_COUNT * 4).fill(NaN), headRot: new Float32Array(n * 9).fill(NaN), boneOffsets: null };
+    let lastPose = -1, poses = 0;
+    for (const c of motionChunks) {
+      const recs = await this.offlineRecords(c);
+      if (!recs) { this.warn(`${OFFLINE_MOTION} does not have the record frames of motion.bin.zst (chunk @${c.fileOffset}); left out.`); return; }
+      for (const rec of recs) {
+        const i = rec.sweepId * 3 + rec.sub - this.slots.firstSlotSeq;
+        if (i < 0 || i >= n || !Number.isNaN(m.joints[i * 165])) continue;
+        const pose = poseFromPayload(rec.payload);
+        if (!pose) continue;
+        m.joints.set(pose.pos, i * 165); m.headRot.set(pose.headRot, i * 9); m.rot.set(pose.rot, i * BONE_COUNT * 4);
+        if (i > lastPose && pose.offsets.every((v) => Number.isFinite(v))) { lastPose = i; m.boneOffsets = pose.offsets; }
+        poses++;
+      }
+    }
+    if (!poses) { this.warn(`${OFFLINE_MOTION} holds no pose; left out.`); return; }
+    this.offline = m;
+    this.offlineInfo = src.size > end ? parseOfflineMark(await src.read(end, Math.min(src.size - end, 1 << 16))) : null;
+    if (!this.offlineInfo) this.warn(`${OFFLINE_MOTION} carries no offline mark (${OFFLINE_SCHEMA}); shown as the offline motion all the same.`);
+  }
+  /** The records of the offline motion for one motion entry of chunks.idx; null when the file has no such frame. */
+  async offlineRecords(c: ChunkEntry): Promise<RawRecord[] | null> {
+    const src = this.files.motionOffline;
+    if (!src || c.fileOffset + c.compressedBytes > src.size) return null;
+    try {
+      const raw = await inflateChunk(await src.read(c.fileOffset, c.compressedBytes));
+      return raw.length === c.rawBytes ? splitRecords(raw) : null;
+    } catch { return null; }
+  }
+  /** The take's own motion as the views draw it (with the polished fingers, when those are shown). */
+  get online(): MotionView { return { joints: this.shown?.joints ?? this.joints, rot: this.shown?.rot ?? this.rot, headRot: this.headRot, boneOffsets: this.boneOffsets }; }
 
   /** All records of one chunks.idx entry (used by the export). */
   chunkRecords(c: ChunkEntry): Promise<RawRecord[]> {

@@ -8,7 +8,7 @@ import { AlignmentTag, exportAlignedPair, exportEgo, exportTracin, pairRange } f
 import { DirSink, MemoryDir, zstdRawFrame } from '../src/core/export/write';
 import { ByteSource, memorySource } from '../src/core/io';
 import { indexMp4, keyframeBefore } from '../src/core/media/mp4';
-import { TracinTake } from '../src/core/tracin/take';
+import { OFFLINE_MOTION, TracinTake, offlineMark, parseOfflineMark } from '../src/core/tracin/take';
 
 describe('zstd raw frame', () => {
   it('round-trips through two independent decoders, across block boundaries', () => {
@@ -105,6 +105,47 @@ describe.skipIf(!have)('export of real takes, then reading them back', () => {
       const x = await back.segments[0].src.read(bi.offset[a], bi.size[a]), y = await take.segments[0].src.read(si.offset[b], si.size[b]);
       expect(Buffer.from(x).equals(Buffer.from(y))).toBe(true);
     }
+  }, 60000);
+});
+
+// A take that comes with an offline motion: here the motion file itself stands in for it, marked as the
+// offline tool marks its files.
+describe.skipIf(!have)('a take with an offline motion', () => {
+  it('is read next to the motion, and a cut keeps it', async () => {
+    const src = (n: string) => (existsSync(join(tDir, n)) ? nodeSource(join(tDir, n)) : undefined);
+    const motion = readFileSync(join(tDir, 'motion.bin.zst')), mark = offlineMark({ source: 'motion.bin.zst', model: 'test', version: '1' });
+    const offline = (bytes: Uint8Array) => new TracinTake({ takeJson: src('take.json'), slots: src('slots.idx')!, chunks: src('chunks.idx')!, motion: src('motion.bin.zst'), motionOffline: memorySource(bytes, OFFLINE_MOTION) }, 'sample');
+    const marked = new Uint8Array(motion.length + mark.length); marked.set(motion); marked.set(mark, motion.length);
+    const take = offline(marked);
+    await take.open();
+    expect(take.warnings).toEqual([]);
+    expect(take.offlineInfo).toMatchObject({ schema: 'movin.motion_offline/1', model: 'test' });
+    expect(Array.from(take.offline!.joints.subarray(0, 165 * 3))).toEqual(Array.from(take.joints.subarray(0, 165 * 3)));
+    expect(Array.from(take.offline!.boneOffsets!)).toEqual(Array.from(take.boneOffsets!));
+
+    // without the mark it is still shown, with a warning; a file that is not this take's motion is left out
+    const bare = offline(new Uint8Array(motion));
+    await bare.open();
+    expect(bare.offline).not.toBeNull();
+    expect(bare.offlineInfo).toBeNull();
+    expect(bare.warnings.join()).toContain('no offline mark');
+    const short = offline(new Uint8Array(motion.subarray(0, motion.length - 100)));
+    await short.open();
+    expect(short.offline).toBeNull();
+    expect(short.warnings.join()).toContain('left out');
+
+    // a cut writes both motion files with their record frames at the same places, and the mark after them
+    const s0 = 618, s1 = 1217, out = new MemoryDir();
+    await exportTracin(take, null, [s0, s1], null, out);
+    const f = (n: string) => memorySource(out.files.get(n)!, n);
+    const a = out.files.get('motion.bin.zst')!, b = out.files.get(OFFLINE_MOTION)!;
+    expect(Buffer.from(b.subarray(0, a.length)).equals(Buffer.from(a))).toBe(true);
+    expect(parseOfflineMark(b.subarray(a.length))).toMatchObject({ model: 'test', version: '1' });
+    const back = new TracinTake({ takeJson: f('take.json'), slots: f('slots.idx'), chunks: f('chunks.idx'), motion: f('motion.bin.zst'), motionOffline: f(OFFLINE_MOTION) }, 'back');
+    await back.open();
+    expect(back.warnings).toEqual([]);
+    expect(back.offlineInfo).toMatchObject({ model: 'test' });
+    for (const k of [0, 300, back.slotCount - 1]) expect(Array.from(back.offline!.joints.subarray(k * 165, k * 165 + 165))).toEqual(Array.from(take.jointsAt(s0 + k)));
   }, 60000);
 });
 

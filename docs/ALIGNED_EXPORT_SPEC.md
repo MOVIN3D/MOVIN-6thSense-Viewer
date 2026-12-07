@@ -54,6 +54,7 @@ Export 대상 폴더 아래에 두 폴더가 생긴다.
 │   ├─ slots.idx
 │   ├─ chunks.idx
 │   ├─ motion.bin.zst
+│   ├─ motion_offline.bin.zst             (오프라인 모션이 있을 때, 7.5절)
 │   ├─ points.bin.zst                     (원본에 있을 때)
 │   ├─ overlay.bin.zst                    (원본에 있을 때)
 │   ├─ video.mp4                          (원본에 있을 때)
@@ -319,6 +320,36 @@ slot `k`의 시각은 `k/60` 초로 정확하다(TRACIN 명세 3.3). 실제 촬�
 - 영상: HEVC 1920 × 1200, 60 fps, keyframe 30프레임마다, B-frame 없음, **full range BT.601**(옛 desktop take는 태그가 limited·BT.709로 잘못 붙어 있으니 태그를 무시하고 full range BT.601로 해석).
 - 카메라 보정: `take.json`의 `calibration.camera`(OpenCV rational 모델), `calibration.extrinsic.T_cam_lidar`, `capture.floor_T`(world ← lidar).
 
+### 7.5 오프라인 모션 `motion_offline.bin.zst`
+
+촬영 중 계산한 모션(`motion.bin.zst`, 온라인)을 촬영 뒤에 다시 계산한 모션이다. 있을 때만 들어 있고, 뷰어는 이 파일이 있으면 두 모션을 함께 보여 준다.
+
+**파일을 만드는 규칙**
+
+1. 위치와 이름: TRACIN take 폴더 안의 `motion_offline.bin.zst`. 다른 파일은 건드리지 않는다.
+2. 구조: `motion.bin.zst`와 **같은 record frame을 같은 바이트 위치에** 둔다. 즉 `chunks.idx`의 motion 항목(`fileOffset`, `compressedBytes`, `rawBytes`)이 두 파일에 똑같이 맞아야 한다. record의 수, 순서, 20 B 헤더(`sweep_id`, `epoch`, `sub`, 길이)는 그대로 두고 payload 안의 값(7.3절의 float)만 바꾼다. Export가 쓴 take는 압축하지 않은 zstd frame이므로 파일을 복사해 그 자리의 값만 덮어쓰면 된다.
+3. 표시: 마지막 record frame **뒤에** zstd skippable frame 하나를 붙인다.
+
+| 바이트 | 내용 |
+|---|---|
+| u32 LE | `0x184D2A50` (zstd skippable frame magic) |
+| u32 LE | `N` = 뒤따르는 JSON의 길이 |
+| `N` B | UTF-8 JSON |
+
+```json
+{ "schema": "movin.motion_offline/1", "source": "motion.bin.zst", "model": "<모델 또는 파이프라인 이름>", "version": "<버전>", "marked_at": "2026-12-07T07:39:55Z" }
+```
+
+- `schema`는 필수이고 값은 `movin.motion_offline/1`이다. `source`, `model`, `version`, `marked_at`, `note`는 권장이며, 다른 키를 더 넣어도 된다.
+- 표준 zstd 디코더는 skippable frame을 건너뛰고, `chunks.idx`는 이 frame을 가리키지 않는다. 그래서 표시가 붙은 파일도 보통의 motion 파일로 읽힌다.
+- `python tools/mark_offline_motion.py <TRACIN 폴더> --model <이름> --version <버전>`이 구조를 확인하고 표시를 붙인다(`--show`는 표시를 읽기만 한다).
+
+**읽는 쪽**
+
+- 파일이 `chunks.idx`가 말하는 motion frame보다 짧거나 frame이 맞지 않으면 그 take의 오프라인 모션이 아니다. 뷰어는 경고를 내고 쓰지 않는다.
+- 표시가 없으면 뷰어는 경고와 함께 오프라인 모션으로 보여 준다.
+- Export는 `motion.bin.zst`와 같은 구간으로 잘라 함께 쓰고, 표시를 그대로 옮긴다. `sync.csv`의 `has_pose`와 `slots.idx`는 온라인 모션 기준이다.
+
 ---
 
 ## 8. 좌표계
@@ -357,4 +388,5 @@ python check_export.py <두 *_aligned 폴더가 든 폴더>
 
 | 날짜 | 내용 |
 |---|---|
+| 2026-12-07 | 오프라인 모션 `motion_offline.bin.zst`와 그 표시(7.5절) 추가 |
 | 2026-12-01 | 첫 판. `sync.csv`(30 Hz 격자 대응표) 추가, `_aligned` 접미사 중복 수정, 6 slot 주기로 자르는 규칙(6.3절), 수동 정렬 offset을 slot 격자에 붙임, 불완전한 카메라 `frame_map.csv`의 값 보존과 추정 행 표시(`egoFrameMapEstimated`) |

@@ -5,7 +5,7 @@
 import { EgoTake } from '../ego/take';
 import { ByteSource } from '../io';
 import { VideoIndex, keyframeBefore } from '../media/mp4';
-import { ChunkEntry, NO_VIDEO, RawRecord, TracinTake } from '../tracin/take';
+import { ChunkEntry, NO_VIDEO, OFFLINE_MOTION, RawRecord, TracinTake, offlineMark } from '../tracin/take';
 import { DirSink, copyMp4Range, zstdRawFrame } from './write';
 
 export interface PairRange {
@@ -100,6 +100,19 @@ export async function exportTracin(take: TracinTake, video: { src: ByteSource; i
   // record files: keep the records of the kept slots (motion) and of the sweeps they belong to (points, overlay)
   const names = ['points.bin.zst', 'motion.bin.zst', 'overlay.bin.zst'];
   const sinks = await Promise.all(names.map((nm) => out.file(nm)));
+  // the offline motion goes along, cut the same way: its record frames stay where chunks.idx says the motion's are
+  const offSink = take.offline ? await out.file(OFFLINE_MOTION) : null;
+  const pack = (recs: RawRecord[], payloadOf: (r: RawRecord) => Uint8Array) => {
+    const raw = new Uint8Array(recs.reduce((s, r) => s + 20 + r.payload.length, 0));
+    const rv = new DataView(raw.buffer);
+    let o = 0;
+    for (const r of recs) {
+      rv.setBigUint64(o, BigInt(r.sweepId), true); rv.setUint32(o + 8, r.epoch, true); rv.setUint8(o + 12, r.sub); rv.setUint32(o + 16, r.payload.length, true);
+      raw.set(payloadOf(r), o + 20);
+      o += 20 + r.payload.length;
+    }
+    return raw;
+  };
   const offsets = [0, 0, 0], counts = [0, 0, 0];
   const entries: ChunkEntry[] = [];
   const first = S.firstSlotSeq;
@@ -113,25 +126,27 @@ export async function exportTracin(take: TracinTake, video: { src: ByteSource; i
     if (c.stream > 2 || c.lastSweepId < sweep0 || c.firstSweepId > sweep1) continue;
     const recs = (await take.chunkRecords(c)).filter((r) => keep(r, c.stream));
     if (!recs.length) continue;
-    const raw = new Uint8Array(recs.reduce((s, r) => s + 20 + r.payload.length, 0));
-    const rv = new DataView(raw.buffer);
-    let o = 0, maxSweep = 0;
-    for (const r of recs) {
-      // an edited motion record keeps its length: only values inside it change
-      const payload = edit && c.stream === 1 ? edit.payload(r.sweepId * 3 + r.sub - first, r.payload) : r.payload;
-      rv.setBigUint64(o, BigInt(r.sweepId), true); rv.setUint32(o + 8, r.epoch, true); rv.setUint8(o + 12, r.sub); rv.setUint32(o + 16, r.payload.length, true);
-      raw.set(payload, o + 20);
-      o += 20 + r.payload.length;
-      maxSweep = Math.max(maxSweep, r.sweepId);
-    }
+    // an edited motion record keeps its length: only values inside it change
+    const raw = pack(recs, (r) => (edit && c.stream === 1 ? edit.payload(r.sweepId * 3 + r.sub - first, r.payload) : r.payload));
+    const maxSweep = recs.reduce((m, r) => Math.max(m, r.sweepId), 0);
     const frame = zstdRawFrame(raw);
     await sinks[c.stream].write(frame);
+    if (offSink && c.stream === 1) {
+      const off = ((await take.offlineRecords(c)) ?? []).filter((r) => keep(r, 1));
+      const offRaw = pack(off, (r) => r.payload);
+      if (off.length !== recs.length || offRaw.length !== raw.length) throw new Error(`${OFFLINE_MOTION}: its records no longer match motion.bin.zst`);
+      await offSink.write(zstdRawFrame(offRaw));
+    }
     entries.push({ stream: c.stream, recordCount: recs.length, firstSweepId: recs[0].sweepId, lastSweepId: maxSweep, fileOffset: offsets[c.stream], compressedBytes: frame.length, rawBytes: raw.length });
     offsets[c.stream] += frame.length;
     counts[c.stream] += recs.length;
     onProgress?.(0.5 + 0.5 * (done / take.chunks.length));
   }
   await Promise.all(sinks.map((s) => s.close()));
+  if (offSink) {
+    if (take.offlineInfo) await offSink.write(offlineMark(take.offlineInfo)); // the mark follows the last record frame
+    await offSink.close();
+  }
   const chunks = new Uint8Array(16 + 40 * entries.length);
   chunks.set([0x4c, 0x43, 0x48, 0x4b, 1, 0, 40, 0]);
   const cv = new DataView(chunks.buffer);

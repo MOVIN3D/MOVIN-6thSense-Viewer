@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { readBundled } from '../core/io';
-import { BONE_COUNT, BONE_NAMES, PARENTS, TracinTake } from '../core/tracin/take';
+import { BONE_COUNT, BONE_NAMES, MotionView, PARENTS, viewHasPose } from '../core/tracin/take';
 
 let template: Promise<THREE.Group> | null = null;
 
@@ -57,9 +57,9 @@ export function characterFrom(root: THREE.Object3D): Character {
 }
 
 /** Puts the character in the pose of one slot. Returns false when the slot has no pose. */
-export function poseCharacter(c: Character, take: TracinTake, slot: number, dz: number): boolean {
-  if (slot < 0 || !take.hasPose(slot)) return false;
-  const j = take.jointsAt(slot), rot = take.rotAt(slot), off = take.boneOffsets;
+export function poseCharacter(c: Character, m: MotionView, slot: number, dz: number): boolean {
+  if (!viewHasPose(m, slot)) return false;
+  const j = m.joints.subarray(slot * 165, slot * 165 + 165), rot = m.rot.subarray(slot * BONE_COUNT * 4, (slot + 1) * BONE_COUNT * 4), off = m.boneOffsets;
   const hips = c.bones[1];
   if (hips) {
     // Hips: world position (the FK result) and world rotation, brought into the space of its parent

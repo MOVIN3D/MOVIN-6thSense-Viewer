@@ -44,7 +44,7 @@ describe('character rig', () => {
     let worst = 0, worstBone = '', checked = 0;
     const p = new THREE.Vector3();
     for (let slot = 0; slot < take.slotCount; slot += 97) {
-      if (!poseCharacter(rig, take, slot, 0)) continue;
+      if (!poseCharacter(rig, take.online, slot, 0)) continue;
       const j = take.jointsAt(slot);
       for (let k = 1; k < BONE_COUNT; k++) {
         rig.bones[k]!.getWorldPosition(p);

@@ -24,6 +24,8 @@ HEVC를 하드웨어로 풀 수 있는 GPU가 필요하다.
    - 「정렬 기록 저장」은 `*.align.json`을, 「대응표 내보내기」는 slot ↔ EGO frame CSV를 내려받는다. take 폴더에는 쓰지 않는다.
 3. Space 재생, ←/→ 1 frame, Shift 10 frame, Ctrl 1초, Home/End 겹침의 처음과 끝.
 
+TRACIN 폴더에 `motion_offline.bin.zst`(촬영 뒤 다시 계산한 모션)가 있으면 오른쪽에 「Motion」 패널이 생기고, 3D와 TRACIN 영상에 온라인·오프라인 모션이 색을 달리해 함께 그려진다. 파일이 없으면 패널도 없다. 파일 규칙은 [docs/ALIGNED_EXPORT_SPEC.md](docs/ALIGNED_EXPORT_SPEC.md) 7.5절.
+
 부호 규칙은 하나다: `t_TRACIN = scale × t_EGO + offsetSec`. 양수면 EGO가 늦게 시작한 것이다.
 
 ## 손 (EGO 핸드트래킹으로 TRACIN 손가락 다듬기)

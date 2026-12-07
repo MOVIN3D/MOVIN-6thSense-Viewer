@@ -3,11 +3,18 @@ import { Hand } from '../core/hands/fuse';
 import { StereoRig, inCam, projectFisheye } from '../core/hands/geometry';
 import { FINGER_BONE, fingersToLandmarks, retargetFingers } from '../core/hands/retarget';
 import { FrameHands } from '../core/hands/tracker';
-import { Overlay, PARENTS, isLeftBone, isRightBone } from '../core/tracin/take';
+import { Overlay, PARENTS, isLeftBone, isRightBone, viewHasPose } from '../core/tracin/take';
 import { Session } from './session';
 
 export const LEFT_COLOR = '#ff9d3c';
 export const RIGHT_COLOR = '#4ade80';
+/** Which motions of the take are drawn: its own (worked out while recording) and the one worked over offline. */
+export interface MotionChoice { online: boolean; offline: boolean }
+/** The offline motion is drawn in colours of its own, so that both can be on screen together. */
+export const MOTION_COLORS = {
+  online: { left: LEFT_COLOR, right: RIGHT_COLOR, body: '#e6e8eb' },
+  offline: { left: '#f472b6', right: '#818cf8', body: '#c4b5fd' },
+} as const;
 
 function drawMissing(ctx: CanvasRenderingContext2D, w: number, h: number, text: string, keep: boolean) {
   if (keep) { ctx.fillStyle = 'rgba(15,17,20,0.6)'; ctx.fillRect(0, 0, w, h); }
@@ -21,7 +28,7 @@ function drawMissing(ctx: CanvasRenderingContext2D, w: number, h: number, text: 
 
 export interface TracinLayers { skeleton: boolean; contour: boolean; keypoints: boolean }
 
-export function TracinVideo({ session, slot, sample, layers, focused, onFocus, tools }: { session: Session; slot: number; sample: number; layers: TracinLayers; focused: boolean; onFocus: () => void; tools?: ReactNode }) {
+export function TracinVideo({ session, slot, sample, layers, motions, focused, onFocus, tools }: { session: Session; slot: number; sample: number; layers: TracinLayers; motions: MotionChoice; focused: boolean; onFocus: () => void; tools?: ReactNode }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const shown = useRef({ sample: -2, has: false });
   // Requests are numbered: a decoded picture is drawn unless a newer one is already on screen. Dropping
@@ -38,14 +45,16 @@ export function TracinVideo({ session, slot, sample, layers, focused, onFocus, t
     const overlays = async () => {
       if (slot < 0) return;
       const proj = take.projector;
-      if (layers.skeleton && proj && take.hasPose(slot)) {
-        const j = take.jointsAt(slot), px = new Float32Array(110), ok = new Uint8Array(55);
+      for (const which of ['online', 'offline'] as const) {
+        const m = which === 'online' ? take.online : take.offline;
+        if (!layers.skeleton || !proj || !m || !motions[which] || !viewHasPose(m, slot)) continue;
+        const j = m.joints.subarray(slot * 165, slot * 165 + 165), px = new Float32Array(110), ok = new Uint8Array(55), col = MOTION_COLORS[which];
         for (let b = 0; b < 55; b++) ok[b] = proj.project(j[b * 3], j[b * 3 + 1], j[b * 3 + 2], px, b * 2) ? 1 : 0;
         ctx.lineWidth = 3;
         for (let b = 2; b < 55; b++) { // bone 0 (Entity) is a reference frame, not a joint
           const p = PARENTS[b];
           if (!ok[b] || !ok[p]) continue;
-          ctx.strokeStyle = isLeftBone(b) ? LEFT_COLOR : isRightBone(b) ? RIGHT_COLOR : '#e6e8eb';
+          ctx.strokeStyle = isLeftBone(b) ? col.left : isRightBone(b) ? col.right : col.body;
           ctx.beginPath(); ctx.moveTo(px[p * 2], px[p * 2 + 1]); ctx.lineTo(px[b * 2], px[b * 2 + 1]); ctx.stroke();
         }
       }
@@ -90,7 +99,7 @@ export function TracinVideo({ session, slot, sample, layers, focused, onFocus, t
       shown.current = { sample, has: true };
       await overlays();
     })();
-  }, [session, slot, sample, layers.skeleton, layers.contour, layers.keypoints]);
+  }, [session, slot, sample, layers.skeleton, layers.contour, layers.keypoints, motions.online, motions.offline, take.shown]);
 
   return (
     <div className={`panel video ${focused ? 'focused-t' : ''}`} onMouseDown={onFocus}>

@@ -1,7 +1,8 @@
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { PARENTS, isLeftBone, isRightBone } from '../core/tracin/take';
+import { PARENTS, isLeftBone, isRightBone, viewHasPose } from '../core/tracin/take';
+import { MOTION_COLORS, MotionChoice } from './VideoPanels';
 import { Session } from './session';
 import { Character, makeCharacter, poseCharacter } from './character';
 
@@ -13,10 +14,10 @@ const MOUNT_PITCH = 0.6;
 const BACK_MIN = 0.2;
 
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
-export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
+export function Scene3D({ session, slot, motions, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick, tools }: { session: Session; slot: number; motions: MotionChoice; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number; tools?: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   const frustum = useRef<{ group: THREE.Group; planes: THREE.Mesh[] } | null>(null);
-  const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; render: () => void } | null>(null);
+  const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; skel: Record<'online' | 'offline', { bones: THREE.LineSegments; joints: THREE.Points }>; cloud: THREE.Points; render: () => void } | null>(null);
   const take = session.tracin!;
   const viewPose = useRef<{ pos: THREE.Vector3; look: THREE.Vector3 } | null>(null);
   const defaulted = useRef(false);
@@ -72,22 +73,28 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
       scene.add(dir);
     }
     const nSeg = 53; // bones 2..54
-    const boneGeo = new THREE.BufferGeometry();
-    boneGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nSeg * 6), 3));
-    const col = new Float32Array(nSeg * 6);
-    for (let b = 2, k = 0; b < 55; b++, k++) {
-      const c = new THREE.Color(isLeftBone(b) ? 0xff9d3c : isRightBone(b) ? 0x4ade80 : 0xe6e8eb);
-      col.set([c.r, c.g, c.b, c.r, c.g, c.b], k * 6);
-    }
-    boneGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    const bones = new THREE.LineSegments(boneGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
-    bones.frustumCulled = false;
-    scene.add(bones);
-    const jointGeo = new THREE.BufferGeometry();
-    jointGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(55 * 3), 3));
-    const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.025 }));
-    joints.frustumCulled = false;
-    scene.add(joints);
+    // one line skeleton per motion of the take (its own, and the offline one), each in its own colours
+    const makeSkeleton = (which: 'online' | 'offline') => {
+      const pal = MOTION_COLORS[which];
+      const boneGeo = new THREE.BufferGeometry();
+      boneGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nSeg * 6), 3));
+      const col = new Float32Array(nSeg * 6);
+      for (let b = 2, k = 0; b < 55; b++, k++) {
+        const c = new THREE.Color(isLeftBone(b) ? pal.left : isRightBone(b) ? pal.right : pal.body);
+        col.set([c.r, c.g, c.b, c.r, c.g, c.b], k * 6);
+      }
+      boneGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      const bones = new THREE.LineSegments(boneGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
+      bones.frustumCulled = false; bones.visible = false;
+      scene.add(bones);
+      const jointGeo = new THREE.BufferGeometry();
+      jointGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(55 * 3), 3));
+      const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: which === 'online' ? 0xffffff : pal.body, size: 0.025 }));
+      joints.frustumCulled = false; joints.visible = false;
+      scene.add(joints);
+      return { bones, joints };
+    };
+    const skel = { online: makeSkeleton('online'), offline: makeSkeleton('offline') };
     const cloudGeo = new THREE.BufferGeometry();
     const cloudMat = new THREE.PointsMaterial({ size: 0.02, vertexColors: true });
     // Points closer to the viewing camera than CLIP_NEAR are not drawn: up close they turn into large
@@ -148,7 +155,7 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
     });
     shown.current = { sweep: -1, tick: -1, points: false };
     character.current = null;
-    three.current = { renderer, scene, camera, bones, joints, cloud, render };
+    three.current = { renderer, scene, camera, skel, cloud, render };
     resize();
     return () => { ro.disconnect(); controls.dispose(); eyeTex.current.forEach((e) => e.tex.dispose()); eyeTex.current = []; renderer.dispose(); el.removeChild(renderer.domElement); three.current = null; };
   }, [take]);
@@ -172,22 +179,31 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
     if (!t) return;
     let cancelled = false;
     const dz = take.originShiftZ; // old-origin takes are shown at the new origin
-    const has = slot >= 0 && take.hasPose(slot);
+    // The motions on screen. The first one shown is the main one: the character wears it, and the EGO camera
+    // and the EGO view follow its head. The other one stays a line skeleton.
+    const views = { online: take.online, offline: take.offline };
+    const on = { online: motions.online, offline: motions.offline && !!take.offline };
+    const mainKey = !on.online && on.offline ? 'offline' : 'online';
+    const main = views[mainKey]!;
+    const has = viewHasPose(main, slot);
     // no pose: draw nothing instead of holding the last one. The character replaces the line skeleton.
     const ch = character.current;
-    const withChar = showCharacter && !!ch;
-    if (ch) ch.root.visible = withChar && poseCharacter(ch, take, slot, take.originShiftZ);
-    t.bones.visible = t.joints.visible = has && !withChar;
-    if (has) {
-      const j = take.jointsAt(slot);
-      const bp = t.bones.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const withChar = showCharacter && !!ch && on[mainKey];
+    if (ch) ch.root.visible = withChar && poseCharacter(ch, main, slot, take.originShiftZ);
+    for (const which of ['online', 'offline'] as const) {
+      const m = views[which], sk = t.skel[which];
+      const draw = !!m && on[which] && viewHasPose(m, slot) && !(withChar && which === mainKey);
+      sk.bones.visible = sk.joints.visible = draw;
+      if (!draw) continue;
+      const j = m!.joints.subarray(slot * 165, slot * 165 + 165);
+      const bp = sk.bones.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let b = 2, k = 0; b < 55; b++, k++) {
         const p = PARENTS[b];
         bp.setXYZ(k * 2, j[p * 3], j[p * 3 + 1], j[p * 3 + 2] + dz);
         bp.setXYZ(k * 2 + 1, j[b * 3], j[b * 3 + 1], j[b * 3 + 2] + dz);
       }
       bp.needsUpdate = true;
-      const jp = t.joints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const jp = sk.joints.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let b = 1; b < 55; b++) jp.setXYZ(b, j[b * 3], j[b * 3 + 1], j[b * 3 + 2] + dz);
       jp.setXYZ(0, j[3], j[4], j[5] + dz);
       jp.needsUpdate = true;
@@ -198,7 +214,7 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
       fz.group.visible = showEgo && has && !!egoCanvas && egoFrame >= 0;
       if (!fz.group.visible) shown.current.tick = -1; // pictures are not updated while hidden: refresh when shown again
       if (has) {
-        const j = take.jointsAt(slot), R = take.headRot.subarray(slot * 9, slot * 9 + 9);
+        const j = main.joints.subarray(slot * 165, slot * 165 + 165), R = main.headRot.subarray(slot * 9, slot * 9 + 9);
         const V = (b: number) => new THREE.Vector3(j[b * 3], j[b * 3 + 1], j[b * 3 + 2]);
         // The EGO camera is drawn fixed to the head: it turns, nods and tilts exactly as the Head bone does. The head's
         // axes are its own right-handed frame (y up, z forward: the rest pose faces +z). Nothing else is used: no
@@ -246,7 +262,7 @@ export function Scene3D({ session, slot, showPoints, showCharacter, showEgo, ego
       t.render();
     });
     return () => { cancelled = true; };
-  }, [take, slot, showPoints, showCharacter, showEgo, ready, egoCanvas, egoFrame, egoTick, viewMode]);
+  }, [take, slot, motions, showPoints, showCharacter, showEgo, ready, egoCanvas, egoFrame, egoTick, viewMode, take.shown]);
 
   useEffect(() => { modeRef.current = viewMode; if (controlsRef.current) controlsRef.current.enabled = viewMode === 'free'; }, [viewMode, take]);
 

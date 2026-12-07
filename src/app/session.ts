@@ -10,7 +10,7 @@ import { HandTrack, trackTake } from '../core/hands/tracker';
 import { FolderFiles, fileSource } from '../core/io';
 import { FrameDecoder, TRACIN_COLOR } from '../core/media/decoder';
 import { VideoIndex, indexMp4 } from '../core/media/mp4';
-import { TracinTake } from '../core/tracin/take';
+import { OFFLINE_MOTION, TracinTake } from '../core/tracin/take';
 
 export const PT = 1 / 60;
 export type Mode = 'linked' | 'split';
@@ -87,7 +87,7 @@ export class Session {
     const need = (n: string) => { const f = files.get(n); return f ? fileSource(f) : undefined; };
     const slots = need('slots.idx'), chunks = need('chunks.idx');
     if (!slots || !chunks) throw new Error('A TRACIN take needs slots.idx and chunks.idx.');
-    const take = new TracinTake({ takeJson: need('take.json'), takeStartJson: need('take.start.json'), slots, chunks, motion: need('motion.bin.zst'), points: need('points.bin.zst'), overlay: need('overlay.bin.zst') }, name);
+    const take = new TracinTake({ takeJson: need('take.json'), takeStartJson: need('take.start.json'), slots, chunks, motion: need('motion.bin.zst'), motionOffline: need(OFFLINE_MOTION), points: need('points.bin.zst'), overlay: need('overlay.bin.zst') }, name);
     this.setStatus(`TRACIN ${name}: reading motion`);
     await take.open((f) => this.setStatus(`TRACIN ${name}: motion ${(f * 100).toFixed(0)}%`));
     this.tracin = take;

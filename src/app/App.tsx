@@ -9,7 +9,7 @@ import { MotionPanel } from './MotionPanel';
 import { Notices } from './Notices';
 import { Scene3D, makeViewSync } from './Scene3D';
 import { Timeline } from './Timeline';
-import { EgoStereo, TracinVideo } from './VideoPanels';
+import { EgoStereo, TracinPictures } from './VideoPanels';
 import { PT, Session } from './session';
 
 /** The hand panel can be left out of a build: VITE_HANDS=0 npm run dist */
@@ -87,6 +87,10 @@ export function App() {
   // the 3D views (one, or two side by side) share the view mode and the camera
   const [viewMode, setViewMode] = useState<'ego' | 'free'>('ego');
   const viewSync = useMemo(makeViewSync, []);
+  // the TRACIN video sits in a corner of each 3D view, with that view's motion drawn on it; it can be made larger
+  const [pictureBig, setPictureBig] = useState(false);
+  const [pictureOnline, setPictureOnline] = useState<HTMLCanvasElement | null>(null);
+  const [pictureOffline, setPictureOffline] = useState<HTMLCanvasElement | null>(null);
   const [rotate, setRotate] = useState(false);
   const [showHands, setShowHands] = useState(true);
   const [takeFingers, setTakeFingers] = useState(false);
@@ -240,7 +244,15 @@ export function App() {
 
   const split = !!T?.offline && showOffline;
   const scene3d = { session, slot: v.slot, viewMode, sync: viewSync, showPoints: layers.points, showCharacter: layers.character, showEgo: layers.ego, egoCanvas: E ? egoView.canvas : null, egoFrame: v.egoFrame, egoTick: egoView.tick };
+  const picture = (set: (c: HTMLCanvasElement | null) => void) => <div className={`picture ${pictureBig ? 'big' : ''}`} onClick={() => setPictureBig(!pictureBig)} title={pictureBig ? 'TRACIN video with this motion drawn on it. Click to make it small' : 'TRACIN video with this motion drawn on it. Click to enlarge'}>
+    <canvas ref={set} />
+    <button>{pictureBig ? '⤡' : '⤢'}</button>
+  </div>;
   const sceneTools = <>
+    <label><input type="checkbox" checked={layers.skeleton} onChange={() => setLayers({ ...layers, skeleton: !layers.skeleton })} />skeleton</label>
+    <label><input type="checkbox" checked={layers.contour} onChange={() => setLayers({ ...layers, contour: !layers.contour })} />contour</label>
+    <label><input type="checkbox" checked={layers.keypoints} onChange={() => setLayers({ ...layers, keypoints: !layers.keypoints })} />keypoint</label>
+    <span className="sep" />
     <label title="Show the motion on the MOVIN character, with the recorded person's bone lengths"><input type="checkbox" checked={layers.character} onChange={() => setLayers({ ...layers, character: !layers.character })} />character</label>
     <label><input type="checkbox" checked={layers.points} onChange={() => setLayers({ ...layers, points: !layers.points })} />points</label>
     {E && <label title="The EGO camera and its pictures on the head"><input type="checkbox" checked={layers.ego} onChange={() => setLayers({ ...layers, ego: !layers.ego })} />ego</label>}
@@ -282,11 +294,12 @@ export function App() {
         <main>
           <div className="views">
             <div className="quad">
-              {/* the 3D view takes the width; the three pictures share the row under it, each as wide as its picture */}
+              {/* TRACIN on top, EGO under it: one panel each */}
               {/* each panel carries its own view options in its title bar */}
-              {/* one 3D panel: one view, or two side by side (named in their corners) when the offline motion is shown */}
+              {/* the TRACIN panel: one 3D view, or two side by side (named in their corners) when the offline motion is shown,
+                  each with the TRACIN video in its corner */}
               {T ? <div className="panel scene">
-                <div className="panel-title"><b>3D</b>
+                <div className="panel-title" title={T.name}><b>TRACIN</b><span className="num" title={v.slot >= 0 ? `slot_seq ${T.slots.firstSlotSeq + v.slot} · sample ${v.sample >= 0 ? v.sample : 'none'}` : ''}>{v.slot >= 0 ? v.slot : '–'}</span>
                   <span className="seg">
                     <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => setViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</button>
                     <button className={viewMode === 'free' ? 'on' : ''} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free view</button>
@@ -294,20 +307,13 @@ export function App() {
                   <span className="tools">{sceneTools}</span>
                 </div>
                 <div className={`scene-views ${split ? 'two' : ''}`}>
-                  <Scene3D key="online" {...scene3d} which="online" label={split ? 'Online' : undefined} />
-                  {split && <Scene3D key="offline" {...scene3d} which="offline" label="Offline" />}
+                  <div className="scene-cell" key="online"><Scene3D {...scene3d} which="online" label={split ? 'Online' : undefined} />{picture(setPictureOnline)}</div>
+                  {split && <div className="scene-cell" key="offline"><Scene3D {...scene3d} which="offline" label="Offline" />{picture(setPictureOffline)}</div>}
                 </div>
+                <TracinPictures session={session} slot={v.slot} sample={v.sample} layers={layers} size={`${pictureBig}${split}`} targets={[{ which: 'online', canvas: pictureOnline }, { which: 'offline', canvas: split ? pictureOffline : null }]} />
               </div> : <div className="panel" />}
-              <div className="pictures">
-              {T ? <TracinVideo session={session} slot={v.slot} sample={v.sample} layers={layers} motions={{ online: true, offline: split }} focused={false} onFocus={() => {}}
-                tools={<>
-                  <label><input type="checkbox" checked={layers.skeleton} onChange={() => setLayers({ ...layers, skeleton: !layers.skeleton })} />skeleton</label>
-                  <label><input type="checkbox" checked={layers.contour} onChange={() => setLayers({ ...layers, contour: !layers.contour })} />contour</label>
-                  <label><input type="checkbox" checked={layers.keypoints} onChange={() => setLayers({ ...layers, keypoints: !layers.keypoints })} />keypoint</label>
-                </>} /> : <div className="panel" />}
               {E ? <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
-                tools={<label><input type="checkbox" checked={rotate} onChange={toggleRotate} />rotate 180°</label>} /> : <><div className="panel" /><div className="panel" /></>}
-              </div>
+                tools={<label><input type="checkbox" checked={rotate} onChange={toggleRotate} />rotate 180°</label>} /> : <div className="panel ego" />}
             </div>
             <div className="side">
               {T && <div className="panel info">

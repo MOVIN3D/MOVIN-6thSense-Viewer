@@ -27,30 +27,47 @@ function drawMissing(ctx: CanvasRenderingContext2D, w: number, h: number, text: 
 }
 
 export interface TracinLayers { skeleton: boolean; contour: boolean; keypoints: boolean }
+/** A canvas that shows the TRACIN video with one motion of the take projected onto it. */
+export interface TracinTarget { which: 'online' | 'offline'; canvas: HTMLCanvasElement | null }
+/** The pictures are drawn at half the video's size: they are shown small, in a corner of the 3D views. */
+const PICTURE_SCALE = 0.5;
 
-export function TracinVideo({ session, slot, sample, layers, motions, focused, onFocus, tools }: { session: Session; slot: number; sample: number; layers: TracinLayers; motions: MotionChoice; focused: boolean; onFocus: () => void; tools?: ReactNode }) {
-  const ref = useRef<HTMLCanvasElement>(null);
+/**
+ * Draws the TRACIN video frame of a slot into every target canvas, each with the skeleton of its own motion
+ * (and the contour and keypoints of the take). One decode serves all of them. Renders nothing itself.
+ */
+export function TracinPictures({ session, slot, sample, layers, targets, size }: { session: Session; slot: number; sample: number; layers: TracinLayers; targets: TracinTarget[]; /** changes when the pictures are shown at another size: they are drawn again, with lines to match */ size?: unknown }) {
   const shown = useRef({ sample: -2, has: false });
   // Requests are numbered: a decoded picture is drawn unless a newer one is already on screen. Dropping
   // every picture that arrives after the next request was made would freeze the panel under load.
   const req = useRef({ made: 0, drawn: 0 });
   const take = session.tracin!, vid = session.tracinVideo;
   const W = vid?.width ?? take.meta?.calibration?.camera?.width ?? 1920, H = vid?.height ?? take.meta?.calibration?.camera?.height ?? 1200;
+  const live = targets.filter((t) => t.canvas);
+  const key = live.map((t) => t.which).join();
 
   useEffect(() => {
     const mine = ++req.current.made;
     const stale = () => mine < req.current.drawn;
-    const cv = ref.current!;
-    const ctx = cv.getContext('2d')!;
+    const ctxs = live.map((t) => {
+      const cv = t.canvas!, w = Math.round(W * PICTURE_SCALE), h = Math.round(H * PICTURE_SCALE);
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      const ctx = cv.getContext('2d')!;
+      ctx.setTransform(PICTURE_SCALE, 0, 0, PICTURE_SCALE, 0, 0); // everything below is in video pixels
+      // lines keep about 1.5 px on screen however small the picture is shown
+      const thick = Math.max(3, (1.5 * W) / Math.max(1, cv.clientWidth));
+      return { ctx, which: t.which, thick };
+    });
+    if (!ctxs.length) return;
     const overlays = async () => {
       if (slot < 0) return;
       const proj = take.projector;
-      for (const which of ['online', 'offline'] as const) {
-        const m = which === 'online' ? take.online : take.offline;
-        if (!layers.skeleton || !proj || !m || !motions[which] || !viewHasPose(m, slot)) continue;
+      for (const { ctx, which, thick } of ctxs) {
+        const m = (which === 'offline' ? take.offline : null) ?? take.online;
+        if (!layers.skeleton || !proj || !viewHasPose(m, slot)) continue;
         const j = m.joints.subarray(slot * 165, slot * 165 + 165), px = new Float32Array(110), ok = new Uint8Array(55), col = MOTION_COLORS[which];
         for (let b = 0; b < 55; b++) ok[b] = proj.project(j[b * 3], j[b * 3 + 1], j[b * 3 + 2], px, b * 2) ? 1 : 0;
-        ctx.lineWidth = 3;
+        ctx.lineWidth = thick;
         for (let b = 2; b < 55; b++) { // bone 0 (Entity) is a reference frame, not a joint
           const p = PARENTS[b];
           if (!ok[b] || !ok[p]) continue;
@@ -61,31 +78,33 @@ export function TracinVideo({ session, slot, sample, layers, motions, focused, o
       if (layers.contour || layers.keypoints) {
         const ov: Overlay | null = await take.overlayAt(slot);
         if (!ov || mine !== req.current.drawn) return;
-        if (layers.contour) for (const p of ov.people) {
-          ctx.strokeStyle = p.selected ? '#38bdf8' : 'rgba(148,163,184,0.8)'; ctx.lineWidth = 2;
-          for (const ring of p.rings) {
-            ctx.beginPath();
-            for (let i = 0; i < ring.length; i += 2) i ? ctx.lineTo(ring[i], ring[i + 1]) : ctx.moveTo(ring[i], ring[i + 1]);
-            ctx.closePath(); ctx.stroke();
+        for (const { ctx, thick } of ctxs) {
+          if (layers.contour) for (const p of ov.people) {
+            ctx.strokeStyle = p.selected ? '#38bdf8' : 'rgba(148,163,184,0.8)'; ctx.lineWidth = thick * 0.7;
+            for (const ring of p.rings) {
+              ctx.beginPath();
+              for (let i = 0; i < ring.length; i += 2) i ? ctx.lineTo(ring[i], ring[i + 1]) : ctx.moveTo(ring[i], ring[i + 1]);
+              ctx.closePath(); ctx.stroke();
+            }
+            ctx.strokeRect(p.bbox[0], p.bbox[1], p.bbox[2] - p.bbox[0], p.bbox[3] - p.bbox[1]);
           }
-          ctx.strokeRect(p.bbox[0], p.bbox[1], p.bbox[2] - p.bbox[0], p.bbox[3] - p.bbox[1]);
-        }
-        if (layers.keypoints && ov.keypoints) {
-          ctx.fillStyle = '#fde047';
-          for (let k = 0; k < 17; k++) if (ov.keypoints[k * 3 + 2] > 0.2) { ctx.beginPath(); ctx.arc(ov.keypoints[k * 3], ov.keypoints[k * 3 + 1], 6, 0, 7); ctx.fill(); }
-          for (const hnd of ov.hands) if (hnd.label) {
-            ctx.strokeStyle = hnd.label === 1 ? LEFT_COLOR : RIGHT_COLOR; ctx.lineWidth = 3;
-            ctx.strokeRect(hnd.cx - hnd.side / 2, hnd.cy - hnd.side / 2, hnd.side, hnd.side);
+          if (layers.keypoints && ov.keypoints) {
+            ctx.fillStyle = '#fde047';
+            for (let k = 0; k < 17; k++) if (ov.keypoints[k * 3 + 2] > 0.2) { ctx.beginPath(); ctx.arc(ov.keypoints[k * 3], ov.keypoints[k * 3 + 1], thick * 2, 0, 7); ctx.fill(); }
+            for (const hnd of ov.hands) if (hnd.label) {
+              ctx.strokeStyle = hnd.label === 1 ? LEFT_COLOR : RIGHT_COLOR; ctx.lineWidth = thick;
+              ctx.strokeRect(hnd.cx - hnd.side / 2, hnd.cy - hnd.side / 2, hnd.side, hnd.side);
+            }
           }
         }
       }
     };
     (async () => {
-      if (slot < 0) { req.current.drawn = mine; drawMissing(ctx, W, H, 'outside the take', false); shown.current = { sample: -2, has: false }; return; }
+      if (slot < 0) { req.current.drawn = mine; for (const { ctx } of ctxs) drawMissing(ctx, W, H, 'outside the take', false); shown.current = { sample: -2, has: false }; return; }
       if (sample < 0 || !session.tracinDecoder) {
         // no video frame for this slot: keep the previous picture dimmed and say so
         req.current.drawn = mine;
-        drawMissing(ctx, W, H, session.tracinDecoder ? 'no video frame for this frame' : 'no video', shown.current.has);
+        for (const { ctx } of ctxs) drawMissing(ctx, W, H, session.tracinDecoder ? 'no video frame for this frame' : 'no video', shown.current.has);
         shown.current.sample = -2;
         await overlays();
         return;
@@ -94,19 +113,14 @@ export function TracinVideo({ session, slot, sample, layers, motions, focused, o
       if (!d) return;
       if (stale()) { d.frame.close(); return; }
       req.current.drawn = mine;
-      ctx.drawImage(d.frame, 0, 0, W, H);
+      for (const { ctx } of ctxs) ctx.drawImage(d.frame, 0, 0, W, H);
       d.frame.close();
       shown.current = { sample, has: true };
       await overlays();
     })();
-  }, [session, slot, sample, layers.skeleton, layers.contour, layers.keypoints, motions.online, motions.offline, take.shown]);
+  }, [session, slot, sample, layers.skeleton, layers.contour, layers.keypoints, key, ...live.map((t) => t.canvas), take.shown, size]);
 
-  return (
-    <div className={`panel video ${focused ? 'focused-t' : ''}`} onMouseDown={onFocus}>
-      <div className="panel-title" title={take.name}><b>TRACIN</b><span className="num" title={slot >= 0 ? `slot_seq ${take.slots.firstSlotSeq + slot} · sample ${sample >= 0 ? sample : 'none'}` : ''}>{slot >= 0 ? slot : '–'}</span><span className="tools">{tools}</span></div>
-      <canvas ref={ref} width={W} height={H} />
-    </div>
-  );
+  return null;
 }
 
 /** The 21 hand landmarks as a skeleton: wrist to each finger base, then along each finger. */
@@ -221,10 +235,13 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
 
   const w = frame >= 0 ? ego.where(frame) : null;
   const tip = w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : '';
-  return <>
-    <div className="panel video"><div className="panel-title" title={ego.name}><b>EGO L</b><span className="num" title={tip}>{frame >= 0 ? frame : '–'}</span><span className="tools">{tools}</span></div><canvas ref={left} width={wL} height={H} /></div>
-    <div className="panel video"><div className="panel-title" title={ego.name}><b>EGO R</b><span className="num" title={tip}>{frame >= 0 ? frame : '–'}</span><span className="tools">{tools}</span></div><canvas ref={right} width={wR} height={H} /></div>
-  </>;
+  return <div className="panel video ego">
+    <div className="panel-title" title={ego.name}><b>EGO</b><span className="num" title={tip}>{frame >= 0 ? frame : '–'}</span><span className="tools">{tools}</span></div>
+    <div className="eyes">
+      <div className="eye" style={{ aspectRatio: `${wL} / ${H}` }}><canvas ref={left} width={wL} height={H} /><span className="view-label">L</span></div>
+      <div className="eye" style={{ aspectRatio: `${wR} / ${H}` }}><canvas ref={right} width={wR} height={H} /><span className="view-label">R</span></div>
+    </div>
+  </div>;
 }
 
 export type EgoEye = 'left' | 'right' | 'both';

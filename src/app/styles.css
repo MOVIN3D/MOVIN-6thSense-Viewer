@@ -31,10 +31,11 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 /* top row: 3D and TRACIN; bottom row: EGO left and right eye */
 .quad { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
 .quad > .panel { flex: 1 1 0; min-width: 0; min-height: 0; }
-/* the pictures: three in a row, each panel exactly as high as its picture needs (no bars beside it) */
-.pictures { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; min-width: 0; }
-.pictures > .panel { min-width: 0; }
-.pictures .panel.video canvas { flex: none; height: auto; aspect-ratio: 8 / 5; }
+/* EGO: the two eyes side by side in one panel, as large as its height allows, named in their corners */
+.quad > .panel.ego { flex: 0 0 43%; }
+.ego .eyes { flex: 1; min-height: 0; display: flex; justify-content: center; gap: 2px; }
+.ego .eye { position: relative; height: 100%; min-width: 0; }
+.panel.video.ego .eye canvas { display: block; width: 100%; height: 100%; flex: none; }
 .side { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; }
 .panel { background: var(--panel); border: 2px solid var(--line); border-radius: 7px; padding: 6px 8px; min-height: 0; display: flex; flex-direction: column; }
 .panel-title { color: var(--muted); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -47,7 +48,14 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 /* the 3D panel: one view, or two side by side with a line between them */
 .scene-views { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: 2px; background: var(--line); }
 .scene-views.two { grid-template-columns: 1fr 1fr; }
-.scene-view { position: relative; min-width: 0; min-height: 0; display: flex; }
+.scene-cell { position: relative; min-width: 0; min-height: 0; display: flex; }
+.scene-view { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+/* the TRACIN video in the corner of a 3D view; a click makes it larger */
+.picture { position: absolute; top: 6px; right: 6px; width: min(30%, 240px); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; cursor: zoom-in; background: #0c0d10; line-height: 0; }
+.picture.big { width: min(62%, 640px); cursor: zoom-out; }
+.picture canvas { width: 100%; height: auto; display: block; }
+.picture button { position: absolute; top: 3px; right: 3px; padding: 0 5px; font-size: 12px; line-height: 18px; background: rgba(15, 17, 20, 0.7); border-color: transparent; }
+.panel-title .tools .sep { width: 1px; background: var(--line); }
 .scene-host { flex: 1; min-width: 0; min-height: 0; }
 .view-label { position: absolute; top: 6px; left: 8px; display: flex; align-items: center; gap: 6px; padding: 1px 8px; border-radius: 4px; background: rgba(15, 17, 20, 0.7); font-size: 12px; font-weight: 600; pointer-events: none; }
 .view-label i { width: 8px; height: 8px; border-radius: 50%; display: block; }

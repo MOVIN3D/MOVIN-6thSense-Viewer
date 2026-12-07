@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef } from 'react';
+import { type CSSProperties, ReactNode, useEffect, useRef } from 'react';
 import { Video } from 'lucide-react';
 import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Hand } from '../core/hands/fuse';
@@ -245,12 +245,12 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
         <span className="num frame-readout" title={tip}>Frame {frame >= 0 ? frame : '–'}</span>
         <div className="tools">{tools}</div>
       </CardHeader>
-      <div className="eyes">
-        <div className="eye" style={{ aspectRatio: `${wL} / ${H}` }}>
+      <div className="eyes" style={{ '--widest-eye-aspect': Math.max(wL, wR) / H } as CSSProperties}>
+        <div className="eye">
           <canvas ref={left} width={wL} height={H} aria-label="Left eye video" role="img" />
           <span className="view-label eye-label" aria-hidden="true">Left eye</span>
         </div>
-        <div className="eye" style={{ aspectRatio: `${wR} / ${H}` }}>
+        <div className="eye">
           <canvas ref={right} width={wR} height={H} aria-label="Right eye video" role="img" />
           <span className="view-label eye-label" aria-hidden="true">Right eye</span>
         </div>

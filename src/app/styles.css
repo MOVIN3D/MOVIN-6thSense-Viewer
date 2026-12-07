@@ -57,13 +57,12 @@ html, body, #root { height: 100%; margin: 0; overflow: hidden; }
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(324px, 22%, 368px);
+  grid-template-columns: minmax(0, 1fr) 340px;
   gap: 12px;
   padding: 12px;
 }
-.quad, .side { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
-.side { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
-.side > * { flex-shrink: 0; }
+.quad, .inspector-content { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+.side { min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; scrollbar-gutter: stable; }
 .quad > .panel { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .quad > .panel.ego:not(:only-child) { flex: 0 0 40%; }
 .panel-title { display: flex; flex: none; align-items: center; min-width: 0; }
@@ -104,9 +103,29 @@ html, body, #root { height: 100%; margin: 0; overflow: hidden; }
   pointer-events: none;
 }
 .view-label i { width: 6px; height: 6px; border-radius: 50%; }
-.ego .eyes { flex: 1; min-height: 0; display: flex; justify-content: center; gap: 2px; overflow: hidden; background: #0c0d10; }
-.ego .eye { position: relative; min-width: 0; height: 100%; }
-.ego .eye canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ego .eyes {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: 1px;
+  background: var(--border);
+}
+.ego .eye {
+  position: relative;
+  container-type: size;
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  background: #0c0d10;
+}
+.ego .eye canvas {
+  display: block;
+  width: auto;
+  /* Fit the wider eye in its pane and give both images the same height. */
+  height: min(100cqh, calc(100cqw / var(--widest-eye-aspect)));
+}
 
 .transport, .transport-playback, .trim { display: flex; align-items: center; }
 .transport { flex: none; }

@@ -110,7 +110,13 @@ export function App() {
   const [takeFingers, setTakeFingers] = useState(false);
   // Fill the window while keeping enough logical space for the review tools in smaller windows.
   const [[width, height], setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
-  const scale = Math.min(1, width / 1280, height / 760);
+  const [inspectorMinimumHeight, setInspectorMinimumHeight] = useState(0);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const inspectorRef = useRef<HTMLElement>(null);
+  const inspectorContentRef = useRef<HTMLDivElement>(null);
+  // On a short display, scale to fit ordinary inspectors and allow scrolling for longer ones.
+  const inspectorScale = inspectorMinimumHeight > 0 ? Math.max(0.8, height / inspectorMinimumHeight) : 1;
+  const scale = Math.min(1, width / 1600, height / 760, inspectorScale);
   useEffect(() => {
     const on = () => setViewport([window.innerWidth, window.innerHeight]);
     window.addEventListener('resize', on);
@@ -283,9 +289,36 @@ export function App() {
   const openFolder = () => pick.current?.click();
   const hasRecording = !!(T || E);
 
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    const inspector = inspectorRef.current;
+    const content = inspectorContentRef.current;
+    if (!workspace || !inspector || !content || !hasRecording) {
+      setInspectorMinimumHeight(0);
+      window.viewerWindow?.setInspectorMinimumHeight(0);
+      return;
+    }
+
+    let lastHeight = 0;
+    const measure = () => {
+      // Leave 16 px below the last card, with 2 px for rounded DOM measurements.
+      const requiredHeight = workspace.offsetHeight - inspector.offsetHeight + content.scrollHeight + 18;
+      if (requiredHeight === lastHeight) return;
+      lastHeight = requiredHeight;
+      setInspectorMinimumHeight(requiredHeight);
+      window.viewerWindow?.setInspectorMinimumHeight(requiredHeight);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(workspace);
+    observer.observe(inspector);
+    observer.observe(content);
+    measure();
+    return () => observer.disconnect();
+  }, [hasRecording]);
+
   return (
     <div className="stage" style={{ width, height }}>
-      <div className={`app ${dropping ? 'dropping' : ''}`} style={{ width: width / scale, height: height / scale, transform: `scale(${scale})` }}
+      <div ref={workspaceRef} className={`app ${dropping ? 'dropping' : ''}`} style={{ width: width / scale, height: height / scale, transform: `scale(${scale})` }}
         onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
         onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDropping(false); }} onDrop={onDrop}>
         <header className="workspace-header">
@@ -363,39 +396,41 @@ export function App() {
                 {E && <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
                   tools={<LayerToggle label="Rotate 180°" checked={rotate} onChange={toggleRotate} />} />}
               </section>
-              <aside className="side" aria-labelledby="inspector-title">
-                <h2 id="inspector-title" className="workspace-sidebar-title">Inspector</h2>
-                <AlignPanel session={session} notify={notify} />
-                {/* Keep metadata panels in place while the selected take is loading. */}
-                {(T || cur?.tracin) && <Card size="sm" className="panel info">
-                  <CardHeader className="panel-title"><CardTitle><h3>TRACIN recording</h3></CardTitle></CardHeader>
-                  <CardContent>
-                    <table className="kv"><tbody>
-                      <tr><th scope="row">File</th><td>{T ? `${T.name}${T.complete ? '' : ' (unfinished)'}` : cur!.tracin!.name}</td></tr>
-                      <tr><th scope="row">Device</th><td>{T ? `${T.meta?.app?.name ?? '–'} ${T.meta?.app?.version ?? ''}` : '–'}</td></tr>
-                      <tr><th scope="row">Recorded</th><td>{T?.meta?.started_at ? stamp(Date.parse(T.meta.started_at)) : '–'}</td></tr>
-                      <tr><th scope="row">Length</th><td>{T ? `${T.slotCount} frames · ${T.duration.toFixed(2)} s` : '–'}</td></tr>
-                      <tr><th scope="row">Frame rate</th><td>60 fps</td></tr>
-                      <tr><th scope="row">Missing</th><td className={T && (pc!.image < T.slotCount || tq!.noPose) ? 'warn' : ''}>{T ? `Video ${T.slotCount - pc!.image} · Pose ${tq!.noPose}` : '–'}</td></tr>
-                    </tbody></table>
-                  </CardContent>
-                </Card>}
-                {(T || cur?.tracin) && <MotionPanel take={T} showOffline={showOffline} onShowOffline={setShowOffline} />}
-                {(E || cur?.ego) && <Card size="sm" className="panel info">
-                  <CardHeader className="panel-title"><CardTitle><h3>EGO recording</h3></CardTitle></CardHeader>
-                  <CardContent>
-                    <table className="kv"><tbody>
-                      <tr><th scope="row">File</th><td>{E ? E.name : cur!.ego!.name}</td></tr>
-                      <tr><th scope="row">Device</th><td>{E ? `${E.deviceId ?? '–'} · fw ${E.metadata?.fw ?? '–'}` : '–'}</td></tr>
-                      <tr><th scope="row">Recorded</th><td>{E?.metadata?.start_time ? stamp(Date.parse(E.metadata.start_time)) : '–'}</td></tr>
-                      <tr><th scope="row">Length</th><td>{E ? `${E.frameCount} frames · ${E.duration.toFixed(2)} s` : '–'}</td></tr>
-                      <tr><th scope="row">Frame rate</th><td>{E ? `${(1 / E.period).toFixed(2)} fps` : '–'}</td></tr>
-                      <tr><th scope="row">Missing</th><td className={egoMissing ? 'warn' : ''}>{E ? `Frames ${egoMissing ?? '–'}${E.metadata?.truncated ? ' · truncated' : ''}` : '–'}</td></tr>
-                    </tbody></table>
-                  </CardContent>
-                </Card>}
-                {E && HANDS && <HandsPanel session={session} flip={rotate} show={showHands} onShow={setShowHands} takeFingers={takeFingers} onTakeFingers={setTakeFingers} notify={notify} />}
-                <Notices session={session} />
+              <aside ref={inspectorRef} className="side" aria-labelledby="inspector-title">
+                <div ref={inspectorContentRef} className="inspector-content">
+                  <h2 id="inspector-title" className="workspace-sidebar-title">Inspector</h2>
+                  {/* Keep metadata panels in place while the selected take is loading. */}
+                  {(T || cur?.tracin) && <Card size="sm" className="panel info">
+                    <CardHeader className="panel-title"><CardTitle><h3>TRACIN recording</h3></CardTitle></CardHeader>
+                    <CardContent>
+                      <table className="kv"><tbody>
+                        <tr><th scope="row">File</th><td>{T ? `${T.name}${T.complete ? '' : ' (unfinished)'}` : cur!.tracin!.name}</td></tr>
+                        <tr><th scope="row">Device</th><td>{T ? `${T.meta?.app?.name ?? '–'} ${T.meta?.app?.version ?? ''}` : '–'}</td></tr>
+                        <tr><th scope="row">Recorded</th><td>{T?.meta?.started_at ? stamp(Date.parse(T.meta.started_at)) : '–'}</td></tr>
+                        <tr><th scope="row">Length</th><td>{T ? `${T.slotCount} frames · ${T.duration.toFixed(2)} s` : '–'}</td></tr>
+                        <tr><th scope="row">Frame rate</th><td>60 fps</td></tr>
+                        <tr><th scope="row">Missing</th><td className={T && (pc!.image < T.slotCount || tq!.noPose) ? 'warn' : ''}>{T ? `Video ${T.slotCount - pc!.image} · Pose ${tq!.noPose}` : '–'}</td></tr>
+                      </tbody></table>
+                    </CardContent>
+                  </Card>}
+                  {(T || cur?.tracin) && <MotionPanel take={T} showOffline={showOffline} onShowOffline={setShowOffline} />}
+                  {(E || cur?.ego) && <Card size="sm" className="panel info">
+                    <CardHeader className="panel-title"><CardTitle><h3>EGO recording</h3></CardTitle></CardHeader>
+                    <CardContent>
+                      <table className="kv"><tbody>
+                        <tr><th scope="row">File</th><td>{E ? E.name : cur!.ego!.name}</td></tr>
+                        <tr><th scope="row">Device</th><td>{E ? `${E.deviceId ?? '–'} · fw ${E.metadata?.fw ?? '–'}` : '–'}</td></tr>
+                        <tr><th scope="row">Recorded</th><td>{E?.metadata?.start_time ? stamp(Date.parse(E.metadata.start_time)) : '–'}</td></tr>
+                        <tr><th scope="row">Length</th><td>{E ? `${E.frameCount} frames · ${E.duration.toFixed(2)} s` : '–'}</td></tr>
+                        <tr><th scope="row">Frame rate</th><td>{E ? `${(1 / E.period).toFixed(2)} fps` : '–'}</td></tr>
+                        <tr><th scope="row">Missing</th><td className={egoMissing ? 'warn' : ''}>{E ? `Frames ${egoMissing ?? '–'}${E.metadata?.truncated ? ' · truncated' : ''}` : '–'}</td></tr>
+                      </tbody></table>
+                    </CardContent>
+                  </Card>}
+                  {E && HANDS && <HandsPanel session={session} flip={rotate} show={showHands} onShow={setShowHands} takeFingers={takeFingers} onTakeFingers={setTakeFingers} notify={notify} />}
+                  <Notices session={session} />
+                  <AlignPanel session={session} notify={notify} />
+                </div>
               </aside>
             </div>
             <Card size="sm" className="timeline-panel" role="region" aria-label="Timeline">

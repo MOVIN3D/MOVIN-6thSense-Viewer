@@ -1,6 +1,6 @@
 {
   "name": "movin-sixthsense-viewer",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "license": "Apache-2.0",
   "description": "TRACIN-R1 take + 6thSense EGO take integrated viewer",

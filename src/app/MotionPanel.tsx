@@ -1,5 +1,5 @@
 import { OFFLINE_MOTION, TracinTake } from '../core/tracin/take';
-import { MOTION_COLORS } from './VideoPanels';
+import { MOTION_COLORS } from './palette';
 import { Toggle } from './ui';
 
 /**

@@ -6,20 +6,15 @@ import { FrameHands } from '../core/hands/tracker';
 import { Overlay, PARENTS, isLeftBone, isRightBone, viewHasPose } from '../core/tracin/take';
 import { Session } from './session';
 
-export const LEFT_COLOR = '#ff9d3c';
-export const RIGHT_COLOR = '#4ade80';
+import { DETECTED, HUE, INK, LEFT_COLOR, MOTION_COLORS, RIGHT_COLOR } from './palette';
+export { LEFT_COLOR, MOTION_COLORS, RIGHT_COLOR };
 /** Which motions of the take are drawn: its own (worked out while recording) and the one worked over offline. */
 export interface MotionChoice { online: boolean; offline: boolean }
-/** The offline motion is drawn in colours of its own, so that both can be on screen together. */
-export const MOTION_COLORS = {
-  online: { left: LEFT_COLOR, right: RIGHT_COLOR, body: '#e6e8eb' },
-  offline: { left: '#f472b6', right: '#818cf8', body: '#c4b5fd' },
-} as const;
 
 function drawMissing(ctx: CanvasRenderingContext2D, w: number, h: number, text: string, keep: boolean) {
-  if (keep) { ctx.fillStyle = 'rgba(15,17,20,0.6)'; ctx.fillRect(0, 0, w, h); }
-  else { ctx.fillStyle = '#0c0d10'; ctx.fillRect(0, 0, w, h); }
-  ctx.fillStyle = '#e6e8eb';
+  if (keep) { ctx.fillStyle = 'rgba(10,10,10,0.6)'; ctx.fillRect(0, 0, w, h); }
+  else { ctx.fillStyle = INK.well; ctx.fillRect(0, 0, w, h); }
+  ctx.fillStyle = INK.strong;
   ctx.font = `${Math.round(h / 22)}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.fillText(text, w / 2, h / 2);
@@ -80,7 +75,7 @@ export function TracinPictures({ session, slot, sample, layers, targets, size }:
         if (!ov || mine !== req.current.drawn) return;
         for (const { ctx, thick } of ctxs) {
           if (layers.contour) for (const p of ov.people) {
-            ctx.strokeStyle = p.selected ? '#38bdf8' : 'rgba(148,163,184,0.8)'; ctx.lineWidth = thick * 0.7;
+            ctx.strokeStyle = p.selected ? DETECTED.contour : DETECTED.others; ctx.lineWidth = thick * 0.7;
             for (const ring of p.rings) {
               ctx.beginPath();
               for (let i = 0; i < ring.length; i += 2) i ? ctx.lineTo(ring[i], ring[i + 1]) : ctx.moveTo(ring[i], ring[i + 1]);
@@ -89,7 +84,7 @@ export function TracinPictures({ session, slot, sample, layers, targets, size }:
             ctx.strokeRect(p.bbox[0], p.bbox[1], p.bbox[2] - p.bbox[0], p.bbox[3] - p.bbox[1]);
           }
           if (layers.keypoints && ov.keypoints) {
-            ctx.fillStyle = '#fde047';
+            ctx.fillStyle = DETECTED.keypoint;
             for (let k = 0; k < 17; k++) if (ov.keypoints[k * 3 + 2] > 0.2) { ctx.beginPath(); ctx.arc(ov.keypoints[k * 3], ov.keypoints[k * 3 + 1], thick * 2, 0, 7); ctx.fill(); }
             for (const hnd of ov.hands) if (hnd.label) {
               ctx.strokeStyle = hnd.label === 1 ? LEFT_COLOR : RIGHT_COLOR; ctx.lineWidth = thick;
@@ -171,7 +166,7 @@ function drawSkeletonHand(ctx: CanvasRenderingContext2D, rig: StereoRig, cam: 0 
   const c = cam === 0 ? rig.cam0 : rig.cam1, p = new Float32Array(42), ok = new Uint8Array(21);
   for (let i = 0; i < 21; i++) { const q = inCam(rig, cam, [X[i * 3], X[i * 3 + 1], X[i * 3 + 2]]); ok[i] = projectFisheye(c, q[0], q[1], q[2], p, i * 2) ? 1 : 0; }
   const PX = (u: number) => (rotate ? w - 1 - u : u), PY = (v: number) => (rotate ? h - 1 - v : v);
-  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 5;
+  ctx.strokeStyle = HUE.blue; ctx.lineWidth = 5;
   ctx.beginPath();
   for (const [a, b] of HAND_LINKS) if (a !== 0 && b !== 17 && ok[a] && ok[b]) { ctx.moveTo(PX(p[a * 2]), PY(p[a * 2 + 1])); ctx.lineTo(PX(p[b * 2]), PY(p[b * 2 + 1])); }
   ctx.stroke();

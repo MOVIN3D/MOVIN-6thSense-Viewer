@@ -118,7 +118,7 @@ export function TracinPictures({ session, slot, sample, layers, targets, size }:
       shown.current = { sample, has: true };
       await overlays();
     })();
-  }, [session, slot, sample, layers.skeleton, layers.contour, layers.keypoints, key, ...live.map((t) => t.canvas), take.shown, size]);
+  }, [session, slot, sample, layers.skeleton, layers.contour, layers.keypoints, key, targets[0]?.canvas ?? null, targets[1]?.canvas ?? null, take.shown, size]);
 
   return null;
 }

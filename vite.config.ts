@@ -1,9 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { fileURLToPath } from 'node:url';
 
 export default defineConfig({
   base: './',
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   // bundled with the app: the character rig (src/app/character.ts) and the hand model (src/core/hands/mediapipe.ts)
   assetsInclude: ['**/*.fbx', '**/*.task'],
   // fs.strict off: the dev-only ?tracin=/@fs/... loader reads sample takes that live outside the project

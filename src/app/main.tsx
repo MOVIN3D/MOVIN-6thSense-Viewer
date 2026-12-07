@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import '../index.css';
 import './styles.css';
 import { setChunkInflater } from '../core/tracin/take';
 // inlined so that it also loads from file:// in the desktop app

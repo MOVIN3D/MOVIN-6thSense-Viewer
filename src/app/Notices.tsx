@@ -1,8 +1,17 @@
+import { CircleAlert, Info, TriangleAlert } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { FLAGS, presenceCounts } from '../core/tracin/take';
 import { Session } from './session';
 
 type Level = 'error' | 'warn' | 'info';
 interface Notice { level: Level; text: string }
+
+const NOTICE_STYLE = {
+  error: { icon: CircleAlert, color: 'text-destructive', label: 'Error' },
+  warn: { icon: TriangleAlert, color: 'text-amber-400', label: 'Warning' },
+  info: { icon: Info, color: 'text-muted-foreground', label: 'Information' },
+};
 
 const span = (sec: number) => {
   const s = Math.abs(sec);
@@ -66,13 +75,35 @@ export function collectNotices(session: Session): Notice[] {
 
 export function Notices({ session }: { session: Session }) {
   const list = collectNotices(session);
-  const n = list.filter((x) => x.level !== 'info').length;
+  const count = list.filter((notice) => notice.level !== 'info').length;
+  const hasErrors = list[0]?.level === 'error';
   return (
-    <div className="panel notices">
-      <div className="panel-title"><b>Alerts</b><span className="tools">{n > 0 && <span className="chip">{n}</span>}</span></div>
-      {list.length === 0 ? <div className="none">No alerts</div> : (
-        <ul>{list.map((x, i) => <li key={i} className={x.level}><i />{x.text}</li>)}</ul>
-      )}
-    </div>
+    <Card size="sm" className="min-h-20 flex-auto shrink-0 gap-2">
+      <CardHeader className="flex flex-row items-center justify-between gap-2">
+        <CardTitle><h3>Alerts</h3></CardTitle>
+        {count > 0 && (
+          <Badge variant={hasErrors ? 'destructive' : 'outline'} className={hasErrors ? 'tabular-nums' : 'border-amber-400/30 text-amber-400 tabular-nums'}>
+            {count}
+          </Badge>
+        )}
+      </CardHeader>
+      <CardContent>
+        {list.length === 0 ? <p className="text-muted-foreground">No alerts</p> : (
+          <ul className="space-y-1.5">
+            {list.map(({ level, text }, index) => {
+              const { icon: Icon, color, label } = NOTICE_STYLE[level];
+              return (
+                <li key={index} className="flex items-start gap-2">
+                  <Icon aria-hidden="true" className={`mt-0.5 size-3.5 shrink-0 ${color}`} />
+                  <span className={level === 'info' ? 'min-w-0 wrap-anywhere text-muted-foreground' : 'min-w-0 wrap-anywhere'}>
+                    <span className="sr-only">{label}: </span>{text}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
   );
 }

@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Box, ChevronLeft, ChevronRight, FolderOpen, Maximize2, Minimize2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import movinMark from '../../build/icon.png';
 import { EgoTake } from '../core/ego/take';
 import { FolderFiles, groupByFolder } from '../core/io';
 import { PairEntry, TakeRef, isAlignedExport, pairTakes, timeFromName } from '../core/pairing';
@@ -66,6 +72,14 @@ const keyOf = (p: PairEntry) => `${p.tracin?.id ?? ''}|${p.ego?.id ?? ''}`;
 const stamp = (ms: number) => new Date(ms).toLocaleString('en-CA', { hour12: false }).replace(',', '');
 const gap = (sec: number) => { const a = Math.abs(sec), sign = sec < 0 ? '−' : '+'; return a < 90 ? `${sign}${Math.round(a)} s` : a < 5400 ? `${sign}${Math.round(a / 60)} min` : a < 172800 ? `${sign}${Math.round(a / 3600)} h` : `${sign}${Math.round(a / 86400)} d`; };
 
+function LayerToggle({ label, checked, onChange, title }: { label: string; checked: boolean; onChange: () => void; title?: string }) {
+  return (
+    <label className="layer-toggle inline-flex items-center gap-1.5 whitespace-nowrap" title={title}>
+      <Checkbox checked={checked} onCheckedChange={onChange} />{label}
+    </label>
+  );
+}
+
 export function App() {
   const session = useMemo(() => new Session(), []);
   const version = useSyncExternalStore(session.subscribe, session.getVersion);
@@ -94,10 +108,11 @@ export function App() {
   const [rotate, setRotate] = useState(false);
   const [showHands, setShowHands] = useState(true);
   const [takeFingers, setTakeFingers] = useState(false);
-  // the layout is fixed at 1600 x 900 and scaled as a whole to the window
-  const [scale, setScale] = useState(() => Math.min(window.innerWidth / 1600, window.innerHeight / 900));
+  // Fill the window while keeping enough logical space for the review tools in smaller windows.
+  const [[width, height], setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
+  const scale = Math.min(1, width / 1280, height / 760);
   useEffect(() => {
-    const on = () => setScale(Math.min(window.innerWidth / 1600, window.innerHeight / 900));
+    const on = () => setViewport([window.innerWidth, window.innerHeight]);
     window.addEventListener('resize', on);
     return () => window.removeEventListener('resize', on);
   }, []);
@@ -201,8 +216,9 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') return;
+      const el = e.target instanceof Element ? e.target : null;
+      if (e.defaultPrevented || el?.closest('input, select, textarea, [contenteditable="true"]')) return;
+      if (e.code === 'Space' && el?.closest('button, [role="button"], [role="checkbox"]')) return;
       const big = e.shiftKey ? 10 : 1;
       let used = true;
       switch (e.code) { // e.code is independent of the Korean/English input state
@@ -240,7 +256,7 @@ export function App() {
   };
   const v = session.view;
   const T = session.tracin;
-  const pc = T ? presenceCounts(T.slots) : null;
+  const pc = useMemo(() => T ? presenceCounts(T.slots) : null, [T]);
   // frames the camera reports as dropped; null when the take does not say
   const egoMissing: number | null = E?.metadata?.dropped_frames ?? E?.encodeGaps?.frames_dropped ?? null;
   // slots without a pose and slots where the tracker lost the person: what an editor checks first
@@ -253,131 +269,162 @@ export function App() {
 
   const split = !!T?.offline && showOffline;
   const scene3d = { session, slot: v.slot, viewMode, sync: viewSync, zoom: scale, showPoints: layers.points, showCharacter: layers.character, showEgo: layers.ego, egoCanvas: E ? egoView.canvas : null, egoFrame: v.egoFrame, egoTick: egoView.tick };
-  const picture = (set: (c: HTMLCanvasElement | null) => void) => <div className={`picture ${pictureBig ? 'big' : ''}`} onClick={() => setPictureBig(!pictureBig)} title={pictureBig ? 'TRACIN video with this motion drawn on it. Click to make it small' : 'TRACIN video with this motion drawn on it. Click to enlarge'}>
-    <canvas ref={set} />
-    <button>{pictureBig ? '⤡' : '⤢'}</button>
-  </div>;
-  const sceneTools = <>
-    <label><input type="checkbox" checked={layers.skeleton} onChange={() => setLayers({ ...layers, skeleton: !layers.skeleton })} />skeleton</label>
-    <label><input type="checkbox" checked={layers.contour} onChange={() => setLayers({ ...layers, contour: !layers.contour })} />contour</label>
-    <label><input type="checkbox" checked={layers.keypoints} onChange={() => setLayers({ ...layers, keypoints: !layers.keypoints })} />keypoint</label>
-    <span className="sep" />
-    <label title="Show the motion on the MOVIN character, with the recorded person's bone lengths"><input type="checkbox" checked={layers.character} onChange={() => setLayers({ ...layers, character: !layers.character })} />character</label>
-    <label><input type="checkbox" checked={layers.points} onChange={() => setLayers({ ...layers, points: !layers.points })} />points</label>
-    {E && <label title="The EGO camera and its pictures on the head"><input type="checkbox" checked={layers.ego} onChange={() => setLayers({ ...layers, ego: !layers.ego })} />ego</label>}
-  </>;
+  const picture = (which: 'online' | 'offline', setCanvas: (canvas: HTMLCanvasElement | null) => void) => {
+    const label = `${pictureBig ? 'Shrink' : 'Enlarge'} ${split ? `${which} ` : ''}TRACIN video`;
+    return (
+      <Button variant="ghost" className={`picture block h-auto p-0 ${pictureBig ? 'big' : ''}`}
+        onClick={() => setPictureBig((big) => !big)} title={label} aria-label={label}>
+        <canvas ref={setCanvas} />
+        <span className="picture-toggle" aria-hidden="true">{pictureBig ? <Minimize2 /> : <Maximize2 />}</span>
+      </Button>
+    );
+  };
+  const toggleLayer = (layer: keyof typeof layers) => setLayers((previous) => ({ ...previous, [layer]: !previous[layer] }));
+  const openFolder = () => pick.current?.click();
+  const hasRecording = !!(T || E);
 
   return (
-    <div className="stage" style={{ width: 1600 * scale, height: 900 * scale }}>
-    <div className={`app ${dropping ? 'dropping' : ''}`} style={{ transform: `scale(${scale})` }}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDropping(false); }} onDrop={onDrop}>
-      <header>
-        <b>MOVIN × 6thSense Viewer</b>
-        <button onClick={() => pick.current!.click()}>Open folder</button>
-        <input ref={pick} type="file" multiple hidden onChange={(e) => { onPick(e.target.files); e.target.value = ''; }} />
-{entries.length > 0 && <>
-          <span className="seg">
-            <button disabled={idx <= 0} onClick={() => openEntry(entries[idx - 1])} title="Previous in the list">◀</button>
-            <select className="takes" value={current} onChange={(e) => { const p = entries.find((x) => keyOf(x) === e.target.value); if (p) openEntry(p); }}>
-              {entries.map((p) => <option key={keyOf(p)} value={keyOf(p)}>{entryLabel(p)}</option>)}
-            </select>
-            <button disabled={idx < 0 || idx >= entries.length - 1} onClick={() => openEntry(entries[idx + 1])} title="Next in the list">▶</button>
-          </span>
-          <span className="muted">{idx + 1} / {entries.length}</span>
-          {/* pairing by hand: only offered when the automatic choice can be wrong or is missing */}
-          {cur?.tracin && egoChoices.length > 0 && (egoChoices.length > 1 || !cur.ego) && (
-            <label className="muted">EGO <select value={cur.how === 'manual' ? cur.ego!.id : ''} onChange={(e) => pairWith(e.target.value)} title="Choose the EGO take for this TRACIN take by hand">
-              <option value="">{cur.how === 'manual' ? 'automatic' : cur.ego ? `auto · ${cur.ego.name}` : 'no match'}</option>
-              {egoChoices.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-            </select></label>
-          )}
-        </>}
-        <span className="muted status" title={session.status}>{session.status}</span>
-      </header>
+    <div className="stage" style={{ width, height }}>
+      <div className={`app ${dropping ? 'dropping' : ''}`} style={{ width: width / scale, height: height / scale, transform: `scale(${scale})` }}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
+        onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDropping(false); }} onDrop={onDrop}>
+        <header className="workspace-header">
+          <div className="workspace-brand">
+            <img className="workspace-mark" src={movinMark} alt="" />
+            <h1>MOVIN × 6thSense Viewer</h1>
+          </div>
+          <input ref={pick} type="file" multiple hidden onChange={(e) => { onPick(e.target.files); e.target.value = ''; }} />
+          {entries.length > 0 && <>
+            <div className="workspace-picker" role="group" aria-label="Recording navigation">
+              <Button variant="ghost" size="icon" disabled={idx <= 0} onClick={() => openEntry(entries[idx - 1])} title="Previous in the list" aria-label="Previous recording"><ChevronLeft /></Button>
+              <NativeSelect className="takes min-w-0" aria-label="Recording" value={current} onChange={(e) => { const p = entries.find((x) => keyOf(x) === e.target.value); if (p) openEntry(p); }}>
+                {entries.map((p) => <NativeSelectOption key={keyOf(p)} value={keyOf(p)}>{entryLabel(p)}</NativeSelectOption>)}
+              </NativeSelect>
+              <Button variant="ghost" size="icon" disabled={idx < 0 || idx >= entries.length - 1} onClick={() => openEntry(entries[idx + 1])} title="Next in the list" aria-label="Next recording"><ChevronRight /></Button>
+              <span className="muted whitespace-nowrap tabular-nums" aria-label={`Recording ${idx + 1} of ${entries.length}`}>{idx + 1} / {entries.length}</span>
+            </div>
+            {cur?.tracin && egoChoices.length > 0 && (egoChoices.length > 1 || !cur.ego) && (
+              <div className="workspace-pairing muted">
+                <label htmlFor="ego-match" className="whitespace-nowrap">EGO match</label>
+                <NativeSelect id="ego-match" value={cur.how === 'manual' ? cur.ego!.id : ''} onChange={(e) => pairWith(e.target.value)} title="Choose the EGO take for this TRACIN take by hand">
+                  <NativeSelectOption value="">{cur.how === 'manual' ? 'Automatic' : cur.ego ? `Auto · ${cur.ego.name}` : 'No match'}</NativeSelectOption>
+                  {egoChoices.map((x) => <NativeSelectOption key={x.id} value={x.id}>{x.name}</NativeSelectOption>)}
+                </NativeSelect>
+              </div>
+            )}
+          </>}
+          <span className="muted status" role="status" title={session.status}>{session.status}</span>
+          {hasRecording && <Button className="workspace-open" variant="outline" onClick={openFolder}><FolderOpen data-icon="inline-start" />Open folder</Button>}
+        </header>
 
-      {!T && !E ? (
-        <div className="empty">
-          <p className="muted">Drop take folders here, or use "Open folder".<br />A TRACIN take, an EGO take, or a folder that holds many of both: takes recorded together are paired by their start time.</p>
-        </div>
-      ) : (
-        <main>
-          <div className="views">
-            <div className="quad">
-              {/* TRACIN on top, EGO under it: one panel each */}
-              {/* each panel carries its own view options in its title bar */}
-              {/* the TRACIN panel: one 3D view, or two side by side (named in their corners) when the offline motion is shown,
-                  each with the TRACIN video in its corner */}
-              {T ? <div className="panel scene">
-                <div className="panel-title" title={T.name}><b>TRACIN</b><span className="num" title={v.slot >= 0 ? `slot_seq ${T.slots.firstSlotSeq + v.slot} · sample ${v.sample >= 0 ? v.sample : 'none'}` : ''}>{v.slot >= 0 ? v.slot : '–'}</span>
-                  <span className="seg">
-                    <button className={viewMode === 'ego' ? 'on' : ''} onClick={() => setViewMode('ego')} title="Behind the EGO camera, looking where it looks. Follows the head; wheel changes the distance (view direction is estimated from the head pose)">EGO view</button>
-                    <button className={viewMode === 'free' ? 'on' : ''} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free view</button>
-                  </span>
-                  <span className="tools">{sceneTools}</span>
-                </div>
-                <div className={`scene-views ${split ? 'two' : ''}`}>
-                  <div className="scene-cell" key="online"><Scene3D {...scene3d} which="online" label={split ? 'Online' : undefined} />{picture(setPictureOnline)}</div>
-                  {split && <div className="scene-cell" key="offline"><Scene3D {...scene3d} which="offline" label="Offline" />{picture(setPictureOffline)}</div>}
-                </div>
-                <TracinPictures session={session} slot={v.slot} sample={v.sample} layers={layers} size={`${pictureBig}${split}`} targets={[{ which: 'online', canvas: pictureOnline }, { which: 'offline', canvas: split ? pictureOffline : null }]} />
-              </div> : <div className="panel" />}
-              {E ? <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
-                tools={<label><input type="checkbox" checked={rotate} onChange={toggleRotate} />rotate 180°</label>} /> : <div className="panel ego" />}
+        {!hasRecording ? (
+          <main className="empty" aria-labelledby="intake-title">
+            <Card className="intake-card text-center">
+              <CardHeader>
+                <div className="intake-icon" aria-hidden="true"><FolderOpen /></div>
+                <CardTitle><h2 id="intake-title">Open a recording</h2></CardTitle>
+                <CardDescription>Load a TRACIN or 6thSense EGO take, or open a folder containing both.</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col items-center">
+                <Button size="lg" className="h-9 gap-2 px-4 text-sm" onClick={openFolder}><FolderOpen data-icon="inline-start" />Open folder</Button>
+                <p className="intake-hint">or drop a folder here</p>
+              </CardContent>
+            </Card>
+          </main>
+        ) : (
+          <main className="workspace-main">
+            <div className="views">
+              <section className={`quad ${T && E ? 'paired' : ''}`} aria-label="Recording views">
+                {T && <Card size="sm" className="panel scene">
+                  <CardHeader className="panel-title" title={T.name}>
+                    <CardTitle className="flex items-center gap-1.5"><Box className="size-3.5 text-muted-foreground" aria-hidden="true" /><h2>TRACIN</h2></CardTitle>
+                    <span className="num frame-readout" title={v.slot >= 0 ? `slot_seq ${T.slots.firstSlotSeq + v.slot} · sample ${v.sample >= 0 ? v.sample : 'none'}` : ''}>Frame {v.slot >= 0 ? v.slot : '–'}</span>
+                    <div className="scene-mode" role="group" aria-label="3D camera">
+                      <Button size="sm" variant={viewMode === 'ego' ? 'secondary' : 'ghost'} aria-pressed={viewMode === 'ego'} onClick={() => setViewMode('ego')}
+                        title="Follow the EGO camera from behind. Use the wheel to change the distance.">EGO view</Button>
+                      <Button size="sm" variant={viewMode === 'free' ? 'secondary' : 'ghost'} aria-pressed={viewMode === 'free'} onClick={() => setViewMode('free')} title="Orbit freely with the mouse">Free view</Button>
+                    </div>
+                    <div className="tools" role="group" aria-label="TRACIN layers">
+                      <LayerToggle label="Skeleton" checked={layers.skeleton} onChange={() => toggleLayer('skeleton')} />
+                      <LayerToggle label="Contour" checked={layers.contour} onChange={() => toggleLayer('contour')} />
+                      <LayerToggle label="Keypoints" checked={layers.keypoints} onChange={() => toggleLayer('keypoints')} />
+                      <span className="sep" aria-hidden="true" />
+                      <LayerToggle label="Character" checked={layers.character} onChange={() => toggleLayer('character')} title="Show the motion on the MOVIN character with the recorded person's bone lengths" />
+                      <LayerToggle label="Points" checked={layers.points} onChange={() => toggleLayer('points')} />
+                      {E && <LayerToggle label="EGO" checked={layers.ego} onChange={() => toggleLayer('ego')} title="Show the EGO camera and its pictures on the head" />}
+                    </div>
+                  </CardHeader>
+                  <div className={`scene-views ${split ? 'two' : ''}`}>
+                    <div className="scene-cell" key="online"><Scene3D {...scene3d} which="online" label={split ? 'Online' : undefined} />{picture('online', setPictureOnline)}</div>
+                    {split && <div className="scene-cell" key="offline"><Scene3D {...scene3d} which="offline" label="Offline" />{picture('offline', setPictureOffline)}</div>}
+                  </div>
+                  <TracinPictures session={session} slot={v.slot} sample={v.sample} layers={layers} size={`${pictureBig}${split}${width / scale}`} targets={[{ which: 'online', canvas: pictureOnline }, { which: 'offline', canvas: split ? pictureOffline : null }]} />
+                </Card>}
+                {E && <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
+                  tools={<LayerToggle label="Rotate 180°" checked={rotate} onChange={toggleRotate} />} />}
+              </section>
+              <aside className="side" aria-labelledby="inspector-title">
+                <h2 id="inspector-title" className="workspace-sidebar-title">Inspector</h2>
+                <AlignPanel session={session} notify={notify} />
+                {/* Keep metadata panels in place while the selected take is loading. */}
+                {(T || cur?.tracin) && <Card size="sm" className="panel info">
+                  <CardHeader className="panel-title"><CardTitle><h3>TRACIN recording</h3></CardTitle></CardHeader>
+                  <CardContent>
+                    <table className="kv"><tbody>
+                      <tr><th scope="row">File</th><td>{T ? `${T.name}${T.complete ? '' : ' (unfinished)'}` : cur!.tracin!.name}</td></tr>
+                      <tr><th scope="row">Device</th><td>{T ? `${T.meta?.app?.name ?? '–'} ${T.meta?.app?.version ?? ''}` : '–'}</td></tr>
+                      <tr><th scope="row">Recorded</th><td>{T?.meta?.started_at ? stamp(Date.parse(T.meta.started_at)) : '–'}</td></tr>
+                      <tr><th scope="row">Length</th><td>{T ? `${T.slotCount} frames · ${T.duration.toFixed(2)} s` : '–'}</td></tr>
+                      <tr><th scope="row">Frame rate</th><td>60 fps</td></tr>
+                      <tr><th scope="row">Missing</th><td className={T && (pc!.image < T.slotCount || tq!.noPose) ? 'warn' : ''}>{T ? `Video ${T.slotCount - pc!.image} · Pose ${tq!.noPose}` : '–'}</td></tr>
+                    </tbody></table>
+                  </CardContent>
+                </Card>}
+                {(T || cur?.tracin) && <MotionPanel take={T} showOffline={showOffline} onShowOffline={setShowOffline} />}
+                {(E || cur?.ego) && <Card size="sm" className="panel info">
+                  <CardHeader className="panel-title"><CardTitle><h3>EGO recording</h3></CardTitle></CardHeader>
+                  <CardContent>
+                    <table className="kv"><tbody>
+                      <tr><th scope="row">File</th><td>{E ? E.name : cur!.ego!.name}</td></tr>
+                      <tr><th scope="row">Device</th><td>{E ? `${E.deviceId ?? '–'} · fw ${E.metadata?.fw ?? '–'}` : '–'}</td></tr>
+                      <tr><th scope="row">Recorded</th><td>{E?.metadata?.start_time ? stamp(Date.parse(E.metadata.start_time)) : '–'}</td></tr>
+                      <tr><th scope="row">Length</th><td>{E ? `${E.frameCount} frames · ${E.duration.toFixed(2)} s` : '–'}</td></tr>
+                      <tr><th scope="row">Frame rate</th><td>{E ? `${(1 / E.period).toFixed(2)} fps` : '–'}</td></tr>
+                      <tr><th scope="row">Missing</th><td className={egoMissing ? 'warn' : ''}>{E ? `Frames ${egoMissing ?? '–'}${E.metadata?.truncated ? ' · truncated' : ''}` : '–'}</td></tr>
+                    </tbody></table>
+                  </CardContent>
+                </Card>}
+                {E && HANDS && <HandsPanel session={session} flip={rotate} show={showHands} onShow={setShowHands} takeFingers={takeFingers} onTakeFingers={setTakeFingers} notify={notify} />}
+                <Notices session={session} />
+              </aside>
             </div>
-            <div className="side">
-              {/* The panels of a take stay in place, with dashes, while the take is being read: the entry on screen
-                  says which takes are coming. Otherwise the whole column would jump on every change of take. */}
-              {(T || cur?.tracin) && <div className="panel info">
-                <div className="panel-title"><b>TRACIN</b></div>
-                <table className="kv"><tbody>
-                  <tr><th>File</th><td>{T ? `${T.name}${T.complete ? '' : ' (unfinished)'}` : cur!.tracin!.name}</td></tr>
-                  <tr><th>Device</th><td>{T ? `${T.meta?.app?.name ?? '–'} ${T.meta?.app?.version ?? ''}` : '–'}</td></tr>
-                  <tr><th>Recorded</th><td>{T?.meta?.started_at ? new Date(T.meta.started_at).toLocaleString('en-CA', { hour12: false }) : '–'}</td></tr>
-                  <tr><th>Length</th><td>{T ? `${T.slotCount} frame · ${T.duration.toFixed(2)} s` : '–'}</td></tr>
-                  <tr><th>Frame rate</th><td>60 fps</td></tr>
-                  <tr><th>Missing</th><td className={T && (pc!.image < T.slotCount || tq!.noPose) ? 'warn' : ''}>{T ? `video ${T.slotCount - pc!.image} · pose ${tq!.noPose}` : '–'}</td></tr>
-                </tbody></table>
-              </div>}
-              {(T || cur?.tracin) && <MotionPanel take={T} showOffline={showOffline} onShowOffline={setShowOffline} />}
-              {(E || cur?.ego) && <div className="panel info">
-                <div className="panel-title"><b>EGO</b></div>
-                <table className="kv"><tbody>
-                  <tr><th>File</th><td>{E ? E.name : cur!.ego!.name}</td></tr>
-                  <tr><th>Device</th><td>{E ? `${E.deviceId ?? '–'} · fw ${E.metadata?.fw ?? '–'}` : '–'}</td></tr>
-                  <tr><th>Recorded</th><td>{E?.metadata?.start_time ? new Date(E.metadata.start_time).toLocaleString('en-CA', { hour12: false }) : '–'}</td></tr>
-                  <tr><th>Length</th><td>{E ? `${E.frameCount} frame · ${E.duration.toFixed(2)} s` : '–'}</td></tr>
-                  <tr><th>Frame rate</th><td>{E ? `${(1 / E.period).toFixed(2)} fps` : '–'}</td></tr>
-                  <tr><th>Missing</th><td className={egoMissing ? 'warn' : ''}>{E ? `frame ${egoMissing ?? '–'}${E.metadata?.truncated ? ' · truncated' : ''}` : '–'}</td></tr>
-                </tbody></table>
-              </div>}
-              {E && HANDS && <HandsPanel session={session} flip={rotate} show={showHands} onShow={setShowHands} takeFingers={takeFingers} onTakeFingers={setTakeFingers} notify={notify} />}
-              <Notices session={session} />
-              <AlignPanel session={session} notify={notify} />
-            </div>
-          </div>
-          <div className="transport">
-            <button onClick={() => session.step(-1)} title="Previous frame, both (←, Shift: 10 frames)">◀</button>
-            <button className="primary" onClick={() => session.toggle()} title="Space">{session.playing ? 'Pause' : 'Play'}</button>
-            <button onClick={() => session.step(1)} title="Next frame, both (→, Shift: 10 frames)">▶</button>
-            <select value={session.rate} onChange={(e) => { session.rate = Number(e.target.value); session.seek(session.t); }}>{[0.1, 0.25, 0.5, 1, 2].map((r) => <option key={r} value={r}>{r}×</option>)}</select>
-            <span className="time">{session.t.toFixed(2)} s</span>
-            {/* trim: the part Export writes, picked at the playhead or by dragging its edges on the timeline */}
-            <span className="trim">
-              <span className="muted">Trim</span>
-              <button onClick={() => session.setIn()} title="Start of the part to export, at the playhead (I)">In</button>
-              <span className="time">{session.cutIn != null ? `${session.cutIn.toFixed(2)} s` : 'start'}</span>
-              <span className="muted">–</span>
-              <span className="time">{session.cutOut != null ? `${session.cutOut.toFixed(2)} s` : 'end'}</span>
-              <button onClick={() => session.setOut()} title="End of the part to export, at the playhead; the frame shown is kept (O)">Out</button>
-              <button className="link" disabled={!session.hasCut} onClick={() => session.clearCut()} title="Export the whole take again">Clear</button>
-              <span className="shortcut"><kbd>I</kbd><kbd>O</kbd></span>
-            </span>
-          </div>
-          <Timeline session={session} version={version} />
-        </main>
-      )}
-      {toast && <div className="toast" onClick={() => setToast('')}>{toast}</div>}
-    </div>
+            <Card size="sm" className="timeline-panel" role="region" aria-label="Timeline">
+              <div className="transport">
+                <div className="transport-playback" role="group" aria-label="Playback">
+                  <Button variant="outline" size="icon" onClick={() => session.step(-1)} title="Previous frame, both (←, Shift: 10 frames)" aria-label="Previous frame"><SkipBack /></Button>
+                  <Button className="min-w-18" onClick={() => session.toggle()} title="Space">{session.playing ? <Pause data-icon="inline-start" /> : <Play data-icon="inline-start" />}{session.playing ? 'Pause' : 'Play'}</Button>
+                  <Button variant="outline" size="icon" onClick={() => session.step(1)} title="Next frame, both (→, Shift: 10 frames)" aria-label="Next frame"><SkipForward /></Button>
+                  <NativeSelect aria-label="Playback speed" value={session.rate} onChange={(e) => { session.rate = Number(e.target.value); session.seek(session.t); }}>
+                    {[0.1, 0.25, 0.5, 1, 2].map((r) => <NativeSelectOption key={r} value={r}>{r}×</NativeSelectOption>)}
+                  </NativeSelect>
+                  <span className="time"><span className="sr-only">Playhead time </span>{session.t.toFixed(2)} s</span>
+                </div>
+                <div className="trim" role="group" aria-label="Export trim">
+                  <span className="muted">Trim</span>
+                  <Button variant="outline" size="sm" onClick={() => session.setIn()} title="Start of the part to export, at the playhead (I)">In <kbd aria-hidden="true">I</kbd></Button>
+                  <span className="time">{session.cutIn != null ? `${session.cutIn.toFixed(2)} s` : 'Start'}</span>
+                  <span className="muted" aria-hidden="true">–</span>
+                  <span className="time">{session.cutOut != null ? `${session.cutOut.toFixed(2)} s` : 'End'}</span>
+                  <Button variant="outline" size="sm" onClick={() => session.setOut()} title="End of the part to export, at the playhead; the frame shown is kept (O)">Out <kbd aria-hidden="true">O</kbd></Button>
+                  <Button variant="ghost" size="sm" disabled={!session.hasCut} onClick={() => session.clearCut()} title="Export the whole take again">Clear</Button>
+                </div>
+              </div>
+              <Timeline session={session} version={version} />
+            </Card>
+          </main>
+        )}
+        {toast && <div className="toast flex items-center gap-2" role="status">{toast}<Button variant="ghost" size="icon-xs" onClick={() => setToast('')} aria-label="Dismiss notification"><X /></Button></div>}
+      </div>
     </div>
   );
 }

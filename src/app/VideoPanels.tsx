@@ -1,4 +1,6 @@
 import { ReactNode, useEffect, useRef } from 'react';
+import { Video } from 'lucide-react';
+import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Hand } from '../core/hands/fuse';
 import { StereoRig, inCam, projectFisheye } from '../core/hands/geometry';
 import { FINGER_BONE, fingersToLandmarks, retargetFingers } from '../core/hands/retarget';
@@ -191,7 +193,8 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
 
   useEffect(() => {
     const mine = ++req.current.made;
-    const cl = left.current!.getContext('2d')!, cr = right.current!.getContext('2d')!;
+    const leftCanvas = left.current!, rightCanvas = right.current!;
+    const cl = leftCanvas.getContext('2d')!, cr = rightCanvas.getContext('2d')!;
     (async () => {
       if (frame < 0 || !session.egoDecoder) {
         const msg = session.egoDecoder ? 'outside the take' : 'cannot decode the video';
@@ -201,7 +204,7 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
       }
       const d = await session.egoFrameImage(frame);
       if (!d) return;
-      if (mine < req.current.drawn) { d.frame.close(); return; }
+      if (mine < req.current.drawn || session.ego !== ego || left.current !== leftCanvas || right.current !== rightCanvas) { d.frame.close(); return; }
       req.current.drawn = mine;
       // a camera mounted upside down swaps the eyes as well as turning each picture
       const draw = (ctx: CanvasRenderingContext2D, w: number, src: [number, number]) => {
@@ -214,7 +217,7 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
       draw(cr, wR, rotate ? crop.left : crop.right);
       d.frame.close();
       // the 3D view takes its EGO pictures from these canvases, before anything is drawn over them
-      onDrawn?.(left.current!, right.current!);
+      onDrawn?.(leftCanvas, rightCanvas);
       const rig = session.rig;
       if (hands && rig) for (const hand of [hands.left, hands.right]) {
         if (!hand) continue;
@@ -231,17 +234,29 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
         }
       }
     })();
-  }, [session, frame, rotate, hands, takeFingers, session.tracin?.shown]);
+  }, [session, ego, frame, rotate, hands, takeFingers, onDrawn, session.tracin?.shown]);
 
   const w = frame >= 0 ? ego.where(frame) : null;
   const tip = w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : '';
-  return <div className="panel video ego">
-    <div className="panel-title" title={ego.name}><b>EGO</b><span className="num" title={tip}>{frame >= 0 ? frame : '–'}</span><span className="tools">{tools}</span></div>
-    <div className="eyes">
-      <div className="eye" style={{ aspectRatio: `${wL} / ${H}` }}><canvas ref={left} width={wL} height={H} /><span className="view-label">L</span></div>
-      <div className="eye" style={{ aspectRatio: `${wR} / ${H}` }}><canvas ref={right} width={wR} height={H} /><span className="view-label">R</span></div>
-    </div>
-  </div>;
+  return (
+    <Card size="sm" className="panel video ego">
+      <CardHeader className="panel-title" title={ego.name}>
+        <CardTitle className="flex items-center gap-1.5"><Video className="size-3.5 text-muted-foreground" aria-hidden="true" /><h2>EGO stereo</h2></CardTitle>
+        <span className="num frame-readout" title={tip}>Frame {frame >= 0 ? frame : '–'}</span>
+        <div className="tools">{tools}</div>
+      </CardHeader>
+      <div className="eyes">
+        <div className="eye" style={{ aspectRatio: `${wL} / ${H}` }}>
+          <canvas ref={left} width={wL} height={H} aria-label="Left eye video" role="img" />
+          <span className="view-label eye-label" aria-hidden="true">Left eye</span>
+        </div>
+        <div className="eye" style={{ aspectRatio: `${wR} / ${H}` }}>
+          <canvas ref={right} width={wR} height={H} aria-label="Right eye video" role="img" />
+          <span className="view-label eye-label" aria-hidden="true">Right eye</span>
+        </div>
+      </div>
+    </Card>
+  );
 }
 
 export type EgoEye = 'left' | 'right' | 'both';
@@ -275,9 +290,12 @@ export function EgoVideo({ session, frame, eye, rotate, focused, onFocus }: { se
 
   const w = frame >= 0 ? ego.where(frame) : null;
   return (
-    <div className={`panel video ${focused ? 'focused-e' : ''}`} onMouseDown={onFocus}>
-      <div className="panel-title" title={ego.name}><b>EGO</b><span className="num" title={w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : ''}>{frame >= 0 ? frame : '–'}</span></div>
+    <Card size="sm" className={`panel video ${focused ? 'focused-e' : ''}`} onMouseDown={onFocus}>
+      <CardHeader className="panel-title" title={ego.name}>
+        <CardTitle className="flex items-center gap-1.5"><Video className="size-3.5 text-muted-foreground" aria-hidden="true" /><h2>EGO</h2></CardTitle>
+        <span className="num frame-readout" title={w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : ''}>Frame {frame >= 0 ? frame : '–'}</span>
+      </CardHeader>
       <canvas ref={ref} width={sw} height={H} />
-    </div>
+    </Card>
   );
 }

@@ -10,6 +10,11 @@ import { Character, makeCharacter, poseCharacter } from './character';
 const CLIP_NEAR = 1.0;
 /** how far the drawn EGO camera is tipped down from where the head faces, radians (the camera looks at the hands) */
 const MOUNT_PITCH = 0.6;
+/**
+ * Most device pixels drawn per layout pixel. Past this a 3D view costs more than it shows: a 4K or Retina
+ * screen with the window enlarged would otherwise ask for several times the pixels, in two views at once.
+ */
+const MAX_PIXEL_RATIO = 2;
 /** nearest the EGO view comes to the EGO camera (metres behind it) */
 const BACK_MIN = 0.2;
 
@@ -18,12 +23,17 @@ const BACK_MIN = 0.2;
  * behind the EGO camera they sit, and where the free camera is (`cam`: position and the point it turns about;
  * the lens is the same in every view). A view tells the others when it moved.
  */
-export interface ViewSync { back: number; cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null; listeners: Set<(from: object, cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null) => void> }
-export const makeViewSync = (): ViewSync => ({ back: BACK_MIN, cam: null, listeners: new Set() });
+export interface ViewSync {
+  back: number; cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null;
+  /** small copies of the two EGO pictures [left, right], made once per EGO frame (`tick`) for all views */
+  eyes: { canvas: HTMLCanvasElement[]; tick: number };
+  listeners: Set<(from: object, cam: { pos: THREE.Vector3; target: THREE.Vector3 } | null) => void>;
+}
+export const makeViewSync = (): ViewSync => ({ back: BACK_MIN, cam: null, eyes: { canvas: [], tick: -1 }, listeners: new Set() });
 
 // The TRACIN world is right-handed with y up, like three.js, so no axis conversion is needed.
 /** One 3D view of one motion of the take (`which`): its own, or the offline one. */
-export function Scene3D({ session, slot, which = 'online', label, viewMode, sync, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick }: { session: Session; slot: number; which?: 'online' | 'offline'; label?: string; viewMode: 'ego' | 'free'; sync?: ViewSync; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number }) {
+export function Scene3D({ session, slot, which = 'online', label, viewMode, sync, zoom = 1, showPoints, showCharacter, showEgo, egoCanvas, egoFrame, egoTick }: { session: Session; slot: number; which?: 'online' | 'offline'; label?: string; viewMode: 'ego' | 'free'; sync?: ViewSync; /** how much the whole app is enlarged on screen (it is laid out at 1600 x 900 and scaled to the window) */ zoom?: number; showPoints: boolean; showCharacter: boolean; showEgo: boolean; egoCanvas: [HTMLCanvasElement, HTMLCanvasElement] | null; egoFrame: number; egoTick: number }) {
   const host = useRef<HTMLDivElement>(null);
   const frustum = useRef<{ group: THREE.Group; planes: THREE.Mesh[] } | null>(null);
   const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; bones: THREE.LineSegments; joints: THREE.Points; cloud: THREE.Points; render: () => void } | null>(null);
@@ -40,6 +50,11 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
   const freeCam = useRef<{ take: () => void; give: () => void } | null>(null);
   // what the scene currently holds, so that playback only redoes what changed
   const shown = useRef({ sweep: -1, tick: -1, points: false });
+  // room in the point cloud's buffers, in points: they are written into again for every sweep, not made anew
+  const cloudRoom = useRef(0);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const fit = useRef<() => void>(() => {});
   const eyeTex = useRef<{ canvas: HTMLCanvasElement; tex: THREE.CanvasTexture }[]>([]);
   // the character is made on first use; `ready` re-runs the pose effect once it has loaded
   const character = useRef<Character | null>(null);
@@ -56,8 +71,9 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
   useEffect(() => {
     defaulted.current = false;
     const el = host.current!;
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(window.devicePixelRatio);
+    // 'high-performance': on a machine with two graphics chips (most laptops, Intel MacBooks) take the fast one;
+    // the video is decoded on it as well
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x14161a);
@@ -142,11 +158,15 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
     const resize = () => {
       const w = el.clientWidth, h = el.clientHeight;
       if (!w || !h) return;
+      // The app is scaled to the window as a whole, so a layout pixel is `zoom` CSS pixels on screen: draw as many
+      // pixels as are shown, no fewer (blurred when the window is large) and no more than MAX_PIXEL_RATIO
+      renderer.setPixelRatio(Math.min(MAX_PIXEL_RATIO, Math.max(0.5, window.devicePixelRatio * zoomRef.current)));
       renderer.setSize(w, h, false);
       renderer.domElement.style.width = '100%'; renderer.domElement.style.height = '100%';
       camera.aspect = w / h; camera.updateProjectionMatrix(); render();
     };
     const ro = new ResizeObserver(resize);
+    fit.current = resize;
     ro.observe(el);
     // views side by side move together: a free camera moved here is copied by the others, and the distance
     // behind the EGO camera is one number for all of them
@@ -172,13 +192,17 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
       S.listeners.forEach((fn) => fn(me, null));
     }, { passive: false });
     // The EGO pictures in the scene are small: a 480 x 300 copy is uploaded instead of the 1920 x 1200 panel canvas.
-    eyeTex.current = planes.map((plane) => {
-      const canvas = document.createElement('canvas'); canvas.width = 480; canvas.height = 300;
+    // The small copies are shared by the views side by side, so each EGO frame is scaled down once, not per view.
+    eyeTex.current = planes.map((plane, k) => {
+      const canvas = (S.eyes.canvas[k] ??= Object.assign(document.createElement('canvas'), { width: 480, height: 300 }));
       const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
+      // no mipmaps: they would be built again on every upload, 30 times a second, for a picture shown near its own size
+      tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
       (plane.material as THREE.MeshBasicMaterial).map = tex;
       return { canvas, tex };
     });
     shown.current = { sweep: -1, tick: -1, points: false };
+    cloudRoom.current = 0;
     character.current = null;
     three.current = { renderer, scene, camera, bones, joints, cloud, render };
     if (import.meta.env.DEV) ((window as any).__cams ??= {})[which] = camera; // development aid: the cameras of the views
@@ -249,8 +273,10 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
         fz.group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, look.clone().negate()));
         if (fz.group.visible && shown.current.tick !== egoTick) {
           shown.current.tick = egoTick;
+          const fresh = S.eyes.tick !== egoTick; // the first view to see this EGO frame makes the small copies
+          S.eyes.tick = egoTick;
           eyeTex.current.forEach((e, k) => { // [left, right]
-            e.canvas.getContext('2d')!.drawImage(egoCanvas![k], 0, 0, e.canvas.width, e.canvas.height);
+            if (fresh) e.canvas.getContext('2d')!.drawImage(egoCanvas![k], 0, 0, e.canvas.width, e.canvas.height);
             e.tex.needsUpdate = true;
           });
         }
@@ -268,20 +294,37 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
       if (cancelled || !three.current) return;
       shown.current.sweep = sweep;
       if (!pc) { t.cloud.visible = false; t.render(); return; }
-      const pos = new Float32Array(pc.count * 3), col = new Float32Array(pc.count * 3);
+      // The buffers are kept and written into again: a new pair for each of the 20 sweeps a second would leave
+      // megabytes of graphics memory behind until the garbage collector got to them.
+      const geo = t.cloud.geometry;
+      if (pc.count > cloudRoom.current) {
+        cloudRoom.current = Math.ceil(pc.count * 1.25);
+        geo.dispose();
+        for (const name of ['position', 'color']) {
+          const a = new THREE.BufferAttribute(new Float32Array(cloudRoom.current * 3), 3);
+          a.setUsage(THREE.DynamicDrawUsage);
+          geo.setAttribute(name, a);
+        }
+      }
+      const pa = geo.getAttribute('position') as THREE.BufferAttribute, ca = geo.getAttribute('color') as THREE.BufferAttribute;
+      const pos = pa.array as Float32Array, col = ca.array as Float32Array;
       for (let i = 0; i < pc.count; i++) {
         pos[i * 3] = pc.xyz[i * 3]; pos[i * 3 + 1] = pc.xyz[i * 3 + 1]; pos[i * 3 + 2] = pc.xyz[i * 3 + 2] + dz;
         const v = pc.intensity ? 0.25 + (pc.intensity[i] / 255) * 0.75 : 0.8; // format 2 has no intensity
-        if (i < pc.personCount) col.set([1.0, 0.85, 0.2], i * 3); // points of the tracked person come first
-        else col.set([0.35 * v, 0.6 * v, 0.9 * v], i * 3);
+        const o = i * 3;
+        if (i < pc.personCount) { col[o] = 1.0; col[o + 1] = 0.85; col[o + 2] = 0.2; } // points of the tracked person come first
+        else { col[o] = 0.35 * v; col[o + 1] = 0.6 * v; col[o + 2] = 0.9 * v; }
       }
-      t.cloud.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      t.cloud.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      for (const a of [pa, ca]) { a.clearUpdateRanges(); a.addUpdateRange(0, pc.count * 3); a.needsUpdate = true; }
+      geo.setDrawRange(0, pc.count);
       t.cloud.visible = true;
       t.render();
     });
     return () => { cancelled = true; };
   }, [take, which, slot, showPoints, showCharacter, showEgo, ready, egoCanvas, egoFrame, egoTick, viewMode, take.shown]);
+
+  // the window was resized: the app is shown larger or smaller, so the view is drawn with more or fewer pixels
+  useEffect(() => { fit.current(); }, [zoom]);
 
   useEffect(() => {
     modeRef.current = viewMode;

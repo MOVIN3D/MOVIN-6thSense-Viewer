@@ -13,6 +13,19 @@ npm test           # 단위 시험
 
 HEVC를 하드웨어로 풀 수 있는 GPU가 필요하다.
 
+## 빌드 (Windows, macOS)
+
+```bash
+npm run dist        # Windows: release/MOVIN-6thSense-Viewer-<version>.exe (portable)
+npm run dist:mac    # macOS에서만: release/…-mac-arm64.dmg, …-mac-x64.dmg 와 zip
+```
+
+GitHub Actions(`.github/workflows/build.yml`)가 같은 일을 두 플랫폼에서 한다. push와 pull request마다 타입 검사와 시험을 돌리고, `v0.1.9` 같은 태그를 push하면 Windows와 macOS 앱을 빌드해 그 태그의 **draft release**에 붙인다(확인 뒤 직접 공개). Actions 화면에서 수동으로 실행하면 앱이 그 실행의 artifact로 남는다. 손 패널은 배포 앱에서 뺀다(`VITE_HANDS=0`).
+
+- 서명 인증서가 없다. Windows 앱은 서명되지 않고, macOS 앱은 ad-hoc 서명이다. macOS에서 받은 앱은 처음 한 번 `xattr -cr "/Applications/MOVIN 6thSense Viewer.app"`로 격리 표시를 지워야 열린다.
+- 그래픽 칩이 둘인 노트북에서는 빠른 쪽을 쓰도록 요청한다(`electron/main.cjs`의 `force_high_performance_gpu`).
+- Mac 없이 macOS zip을 만들어야 할 때는 `tools/build_mac_zip.py`를 쓴다(서명 없음).
+
 ## 쓰는 법
 
 1. 「폴더 열기」로 TRACIN take 폴더(`slots.idx`가 있는 폴더)와 EGO take 폴더(`video_live_0000.mp4`가 있는 폴더), 또는 둘을 담은 상위 폴더를 고른다.

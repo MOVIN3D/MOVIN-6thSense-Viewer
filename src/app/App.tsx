@@ -243,7 +243,7 @@ export function App() {
   }, [T]);
 
   const split = !!T?.offline && showOffline;
-  const scene3d = { session, slot: v.slot, viewMode, sync: viewSync, showPoints: layers.points, showCharacter: layers.character, showEgo: layers.ego, egoCanvas: E ? egoView.canvas : null, egoFrame: v.egoFrame, egoTick: egoView.tick };
+  const scene3d = { session, slot: v.slot, viewMode, sync: viewSync, zoom: scale, showPoints: layers.points, showCharacter: layers.character, showEgo: layers.ego, egoCanvas: E ? egoView.canvas : null, egoFrame: v.egoFrame, egoTick: egoView.tick };
   const picture = (set: (c: HTMLCanvasElement | null) => void) => <div className={`picture ${pictureBig ? 'big' : ''}`} onClick={() => setPictureBig(!pictureBig)} title={pictureBig ? 'TRACIN video with this motion drawn on it. Click to make it small' : 'TRACIN video with this motion drawn on it. Click to enlarge'}>
     <canvas ref={set} />
     <button>{pictureBig ? '⤡' : '⤢'}</button>

@@ -1,6 +1,6 @@
 {
   "name": "movin-sixthsense-viewer",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "license": "Apache-2.0",
   "description": "TRACIN-R1 take + 6thSense EGO take integrated viewer",
@@ -12,7 +12,8 @@
     "test": "vitest run",
     "app": "vite build && electron .",
     "app:dev": "electron . --dev",
-    "dist": "vite build && electron-builder --win portable"
+    "dist": "vite build && electron-builder --win portable --publish never",
+    "dist:mac": "vite build && electron-builder --mac --publish never"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.2.3",
@@ -44,7 +45,6 @@
       "package.json",
       "!node_modules"
     ],
-    "electronDist": "node_modules/electron/dist",
     "win": {
       "target": "portable",
       "icon": "build/icon.ico",
@@ -52,6 +52,30 @@
     },
     "portable": {
       "artifactName": "MOVIN-6thSense-Viewer-${version}.exe"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.video",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "MOVIN-6thSense-Viewer-${version}-mac-${arch}.${ext}"
     }
   }
 }

@@ -2,6 +2,10 @@
 const { app, BrowserWindow, dialog } = require('electron');
 const path = require('path');
 
+// A laptop with two graphics chips gives a new program the slow one unless it asks. The viewer decodes two
+// videos and draws 3D at once, so it asks for the fast one (Windows; and Macs that still have two).
+app.commandLine.appendSwitch('force_high_performance_gpu');
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1600,

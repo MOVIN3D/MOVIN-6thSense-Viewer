@@ -1,4 +1,6 @@
-import { ReactNode, useEffect, useRef } from 'react';
+import { type CSSProperties, ReactNode, useEffect, useRef } from 'react';
+import { Video } from 'lucide-react';
+import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Hand } from '../core/hands/fuse';
 import { StereoRig, inCam, projectFisheye } from '../core/hands/geometry';
 import { FINGER_BONE, fingersToLandmarks, retargetFingers } from '../core/hands/retarget';
@@ -6,15 +8,20 @@ import { FrameHands } from '../core/hands/tracker';
 import { Overlay, PARENTS, isLeftBone, isRightBone, viewHasPose } from '../core/tracin/take';
 import { Session } from './session';
 
-import { DETECTED, HUE, INK, LEFT_COLOR, MOTION_COLORS, RIGHT_COLOR } from './palette';
-export { LEFT_COLOR, MOTION_COLORS, RIGHT_COLOR };
+export const LEFT_COLOR = '#ff9d3c';
+export const RIGHT_COLOR = '#4ade80';
 /** Which motions of the take are drawn: its own (worked out while recording) and the one worked over offline. */
 export interface MotionChoice { online: boolean; offline: boolean }
+/** The offline motion is drawn in colours of its own, so that both can be on screen together. */
+export const MOTION_COLORS = {
+  online: { left: LEFT_COLOR, right: RIGHT_COLOR, body: '#e6e8eb' },
+  offline: { left: '#f472b6', right: '#818cf8', body: '#c4b5fd' },
+} as const;
 
 function drawMissing(ctx: CanvasRenderingContext2D, w: number, h: number, text: string, keep: boolean) {
-  if (keep) { ctx.fillStyle = 'rgba(10,10,10,0.6)'; ctx.fillRect(0, 0, w, h); }
-  else { ctx.fillStyle = INK.well; ctx.fillRect(0, 0, w, h); }
-  ctx.fillStyle = INK.strong;
+  if (keep) { ctx.fillStyle = 'rgba(15,17,20,0.6)'; ctx.fillRect(0, 0, w, h); }
+  else { ctx.fillStyle = '#0c0d10'; ctx.fillRect(0, 0, w, h); }
+  ctx.fillStyle = '#e6e8eb';
   ctx.font = `${Math.round(h / 22)}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.fillText(text, w / 2, h / 2);
@@ -75,7 +82,7 @@ export function TracinPictures({ session, slot, sample, layers, targets, size }:
         if (!ov || mine !== req.current.drawn) return;
         for (const { ctx, thick } of ctxs) {
           if (layers.contour) for (const p of ov.people) {
-            ctx.strokeStyle = p.selected ? DETECTED.contour : DETECTED.others; ctx.lineWidth = thick * 0.7;
+            ctx.strokeStyle = p.selected ? '#38bdf8' : 'rgba(148,163,184,0.8)'; ctx.lineWidth = thick * 0.7;
             for (const ring of p.rings) {
               ctx.beginPath();
               for (let i = 0; i < ring.length; i += 2) i ? ctx.lineTo(ring[i], ring[i + 1]) : ctx.moveTo(ring[i], ring[i + 1]);
@@ -84,7 +91,7 @@ export function TracinPictures({ session, slot, sample, layers, targets, size }:
             ctx.strokeRect(p.bbox[0], p.bbox[1], p.bbox[2] - p.bbox[0], p.bbox[3] - p.bbox[1]);
           }
           if (layers.keypoints && ov.keypoints) {
-            ctx.fillStyle = DETECTED.keypoint;
+            ctx.fillStyle = '#fde047';
             for (let k = 0; k < 17; k++) if (ov.keypoints[k * 3 + 2] > 0.2) { ctx.beginPath(); ctx.arc(ov.keypoints[k * 3], ov.keypoints[k * 3 + 1], thick * 2, 0, 7); ctx.fill(); }
             for (const hnd of ov.hands) if (hnd.label) {
               ctx.strokeStyle = hnd.label === 1 ? LEFT_COLOR : RIGHT_COLOR; ctx.lineWidth = thick;
@@ -113,7 +120,7 @@ export function TracinPictures({ session, slot, sample, layers, targets, size }:
       shown.current = { sample, has: true };
       await overlays();
     })();
-  }, [session, slot, sample, layers.skeleton, layers.contour, layers.keypoints, key, targets[0]?.canvas ?? null, targets[1]?.canvas ?? null, take.shown, size]);
+  }, [session, slot, sample, layers.skeleton, layers.contour, layers.keypoints, key, ...live.map((t) => t.canvas), take.shown, size]);
 
   return null;
 }
@@ -166,7 +173,7 @@ function drawSkeletonHand(ctx: CanvasRenderingContext2D, rig: StereoRig, cam: 0 
   const c = cam === 0 ? rig.cam0 : rig.cam1, p = new Float32Array(42), ok = new Uint8Array(21);
   for (let i = 0; i < 21; i++) { const q = inCam(rig, cam, [X[i * 3], X[i * 3 + 1], X[i * 3 + 2]]); ok[i] = projectFisheye(c, q[0], q[1], q[2], p, i * 2) ? 1 : 0; }
   const PX = (u: number) => (rotate ? w - 1 - u : u), PY = (v: number) => (rotate ? h - 1 - v : v);
-  ctx.strokeStyle = HUE.blue; ctx.lineWidth = 5;
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 5;
   ctx.beginPath();
   for (const [a, b] of HAND_LINKS) if (a !== 0 && b !== 17 && ok[a] && ok[b]) { ctx.moveTo(PX(p[a * 2]), PY(p[a * 2 + 1])); ctx.lineTo(PX(p[b * 2]), PY(p[b * 2 + 1])); }
   ctx.stroke();
@@ -186,7 +193,8 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
 
   useEffect(() => {
     const mine = ++req.current.made;
-    const cl = left.current!.getContext('2d')!, cr = right.current!.getContext('2d')!;
+    const leftCanvas = left.current!, rightCanvas = right.current!;
+    const cl = leftCanvas.getContext('2d')!, cr = rightCanvas.getContext('2d')!;
     (async () => {
       if (frame < 0 || !session.egoDecoder) {
         const msg = session.egoDecoder ? 'outside the take' : 'cannot decode the video';
@@ -196,7 +204,7 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
       }
       const d = await session.egoFrameImage(frame);
       if (!d) return;
-      if (mine < req.current.drawn) { d.frame.close(); return; }
+      if (mine < req.current.drawn || session.ego !== ego || left.current !== leftCanvas || right.current !== rightCanvas) { d.frame.close(); return; }
       req.current.drawn = mine;
       // a camera mounted upside down swaps the eyes as well as turning each picture
       const draw = (ctx: CanvasRenderingContext2D, w: number, src: [number, number]) => {
@@ -209,7 +217,7 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
       draw(cr, wR, rotate ? crop.left : crop.right);
       d.frame.close();
       // the 3D view takes its EGO pictures from these canvases, before anything is drawn over them
-      onDrawn?.(left.current!, right.current!);
+      onDrawn?.(leftCanvas, rightCanvas);
       const rig = session.rig;
       if (hands && rig) for (const hand of [hands.left, hands.right]) {
         if (!hand) continue;
@@ -226,17 +234,29 @@ export function EgoStereo({ session, frame, rotate, hands, slot, takeFingers, on
         }
       }
     })();
-  }, [session, frame, rotate, hands, takeFingers, session.tracin?.shown]);
+  }, [session, ego, frame, rotate, hands, takeFingers, onDrawn, session.tracin?.shown]);
 
   const w = frame >= 0 ? ego.where(frame) : null;
   const tip = w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : '';
-  return <div className="panel video ego">
-    <div className="panel-title" title={ego.name}><b>EGO</b><span className="num" title={tip}>{frame >= 0 ? frame : '–'}</span><span className="tools">{tools}</span></div>
-    <div className="eyes">
-      <div className="eye" style={{ aspectRatio: `${wL} / ${H}` }}><canvas ref={left} width={wL} height={H} /><span className="view-label">L</span></div>
-      <div className="eye" style={{ aspectRatio: `${wR} / ${H}` }}><canvas ref={right} width={wR} height={H} /><span className="view-label">R</span></div>
-    </div>
-  </div>;
+  return (
+    <Card size="sm" className="panel video ego">
+      <CardHeader className="panel-title" title={ego.name}>
+        <CardTitle className="flex items-center gap-1.5"><Video className="size-3.5 text-muted-foreground" aria-hidden="true" /><h2>EGO stereo</h2></CardTitle>
+        <span className="num frame-readout" title={tip}>Frame {frame >= 0 ? frame : '–'}</span>
+        <div className="tools">{tools}</div>
+      </CardHeader>
+      <div className="eyes" style={{ '--widest-eye-aspect': Math.max(wL, wR) / H } as CSSProperties}>
+        <div className="eye">
+          <canvas ref={left} width={wL} height={H} aria-label="Left eye video" role="img" />
+          <span className="view-label eye-label" aria-hidden="true">Left eye</span>
+        </div>
+        <div className="eye">
+          <canvas ref={right} width={wR} height={H} aria-label="Right eye video" role="img" />
+          <span className="view-label eye-label" aria-hidden="true">Right eye</span>
+        </div>
+      </div>
+    </Card>
+  );
 }
 
 export type EgoEye = 'left' | 'right' | 'both';
@@ -270,9 +290,12 @@ export function EgoVideo({ session, frame, eye, rotate, focused, onFocus }: { se
 
   const w = frame >= 0 ? ego.where(frame) : null;
   return (
-    <div className={`panel video ${focused ? 'focused-e' : ''}`} onMouseDown={onFocus}>
-      <div className="panel-title" title={ego.name}><b>EGO</b><span className="num" title={w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : ''}>{frame >= 0 ? frame : '–'}</span></div>
+    <Card size="sm" className={`panel video ${focused ? 'focused-e' : ''}`} onMouseDown={onFocus}>
+      <CardHeader className="panel-title" title={ego.name}>
+        <CardTitle className="flex items-center gap-1.5"><Video className="size-3.5 text-muted-foreground" aria-hidden="true" /><h2>EGO</h2></CardTitle>
+        <span className="num frame-readout" title={w ? `${w.file} #${w.sample}${ego.captureSeq ? ` · capture_seq ${ego.captureSeq[frame]}` : ''}` : ''}>Frame {frame >= 0 ? frame : '–'}</span>
+      </CardHeader>
       <canvas ref={ref} width={sw} height={H} />
-    </div>
+    </Card>
   );
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { PARENTS, isLeftBone, isRightBone, viewHasPose } from '../core/tracin/take';
-import { HUE, MOTION_COLORS } from './palette';
+import { MOTION_COLORS } from './VideoPanels';
 import { Session } from './session';
 import { Character, makeCharacter, poseCharacter } from './character';
 
@@ -76,27 +76,27 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0f0f0f);
+    scene.background = new THREE.Color(0x14161a);
     const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 100);
     camera.position.set(3.5, 2.2, 5.5);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 0.9, 0);
     controls.update();
-    scene.add(new THREE.GridHelper(10, 20, 0x404040, 0x262626));
+    scene.add(new THREE.GridHelper(10, 20, 0x3b4252, 0x23272e));
     // light for the character (the other objects are unlit)
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x303030, 1.6));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.6));
     const sun = new THREE.DirectionalLight(0xffffff, 1.4);
     sun.position.set(2, 5, 4);
     scene.add(sun);
     // capture area: 5 x 5 m centred on the (new) origin
-    const area = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-2.5, 2.5], [2.5, 2.5], [2.5, -2.5], [-2.5, -2.5]].map(([x, z]) => new THREE.Vector3(x, 0.002, z))), new THREE.LineBasicMaterial({ color: 0x525252 }));
+    const area = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-2.5, 2.5], [2.5, 2.5], [2.5, -2.5], [-2.5, -2.5]].map(([x, z]) => new THREE.Vector3(x, 0.002, z))), new THREE.LineBasicMaterial({ color: 0x1f5fbf }));
     scene.add(area);
     const ft = take.meta?.capture?.floor_T as number[] | undefined;
     if (ft) {
-      const sensor = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: HUE.blue }));
+      const sensor = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: 0x7fb0f0 }));
       sensor.position.set(ft[3], ft[7], ft[11] + take.originShiftZ);
       scene.add(sensor);
-      const dir = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), sensor.position, 0.8, HUE.blue); // the sensor looks towards -z
+      const dir = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), sensor.position, 0.8, 0x7fb0f0); // the sensor looks towards -z
       scene.add(dir);
     }
     const nSeg = 53; // bones 2..54
@@ -116,7 +116,7 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
       scene.add(bones);
       const jointGeo = new THREE.BufferGeometry();
       jointGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(55 * 3), 3));
-      const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: pal.body, size: 0.025 }));
+      const joints = new THREE.Points(jointGeo, new THREE.PointsMaterial({ color: which === 'online' ? 0xffffff : pal.body, size: 0.025 }));
       joints.frustumCulled = false; joints.visible = false;
       scene.add(joints);
       return { bones, joints };
@@ -145,7 +145,7 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
       const cx = side * (PW / 2 + GAP / 2);
       const c = [[cx - PW / 2, PH / 2], [cx + PW / 2, PH / 2], [cx + PW / 2, -PH / 2], [cx - PW / 2, -PH / 2]].map(([x, y]) => new THREE.Vector3(x, y, -D));
       const o = new THREE.Vector3(side * EYE, 0, 0);
-      fr.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([o, c[0], o, c[1], o, c[2], o, c[3], c[0], c[1], c[1], c[2], c[2], c[3], c[3], c[0]]), new THREE.LineBasicMaterial({ color: HUE.amber })));
+      fr.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([o, c[0], o, c[1], o, c[2], o, c[3], c[0], c[1], c[1], c[2], c[2], c[3], c[3], c[0]]), new THREE.LineBasicMaterial({ color: 0xfb923c })));
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.92 }));
       plane.position.set(cx, 0, -D);
       fr.add(plane);
@@ -334,8 +334,8 @@ export function Scene3D({ session, slot, which = 'online', label, viewMode, sync
         pos[i * 3] = pc.xyz[i * 3]; pos[i * 3 + 1] = pc.xyz[i * 3 + 1]; pos[i * 3 + 2] = pc.xyz[i * 3 + 2] + dz;
         const v = pc.intensity ? 0.25 + (pc.intensity[i] / 255) * 0.75 : 0.8; // format 2 has no intensity
         const o = i * 3;
-        if (i < pc.personCount) { col[o] = 0.98; col[o + 1] = 0.75; col[o + 2] = 0.14; } // points of the tracked person come first
-        else { col[o] = 0.38 * v; col[o + 1] = 0.65 * v; col[o + 2] = 0.98 * v; }
+        if (i < pc.personCount) { col[o] = 1.0; col[o + 1] = 0.85; col[o + 2] = 0.2; } // points of the tracked person come first
+        else { col[o] = 0.35 * v; col[o + 1] = 0.6 * v; col[o + 2] = 0.9 * v; }
       }
       for (const a of [pa, ca]) { a.clearUpdateRanges(); a.addUpdateRange(0, pc.count * 3); a.needsUpdate = true; }
       geo.setDrawRange(0, pc.count);

@@ -89,7 +89,6 @@ The RMS angular acceleration from slot to slot was 1.02° for the TRACIN source,
 - `src/core/export` writing trimmed takes and aligned pairs
 - `src/core/hands` EGO hand tracking and polishing of TRACIN fingers
 - `src/app` the screen (React, three.js)
-- `src/components/ui` shadcn/ui components (Tailwind 4, Base UI) as generated; `src/app/ui.tsx` sizes them for this screen, and `src/index.css` holds the theme
 - `tools/` checks and build helpers (`check_export.py`, `mark_offline_motion.py`, `build_mac_zip.py`)
 - `sample-data/` takes for the tests (not in git)
 

@@ -1,4 +1,5 @@
-// Runs against a real TRACIN take (not in git). Set TRACIN_SAMPLE or keep the default path; skipped when absent.
+// Runs against a real TRACIN take (not in git): the folder TRACIN_SAMPLE names, or the one under sample-data/.
+// Skipped when absent.
 import { describe, expect, it } from 'vitest';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';

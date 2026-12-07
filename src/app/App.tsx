@@ -116,7 +116,8 @@ export function App() {
   const inspectorContentRef = useRef<HTMLDivElement>(null);
   // On a short display, scale to fit ordinary inspectors and allow scrolling for longer ones.
   const inspectorScale = inspectorMinimumHeight > 0 ? Math.max(0.8, height / inspectorMinimumHeight) : 1;
-  const scale = Math.min(1, width / 1600, height / 760, inspectorScale);
+  // never 0: a window that reports no size yet (hidden, minimised) would make the sizes below 0 / 0
+  const scale = Math.max(0.01, Math.min(1, width / 1600, height / 760, inspectorScale));
   useEffect(() => {
     const on = () => setViewport([window.innerWidth, window.innerHeight]);
     window.addEventListener('resize', on);

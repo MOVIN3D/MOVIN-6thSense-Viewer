@@ -66,6 +66,8 @@ Two folders are created under the Export destination folder.
     ├─ calibration.json
     ├─ encode_gaps.json                   (when present in the original)
     ├─ diagnostics.json, take_context.json, card_verify.json   (when present in the original, copied as they are)
+    ├─ glove_*.bin, glove_*.timing.csv, glove_*.anchors.csv    (glove streams, when present: copied whole, not cut;
+    │                                                           their host times match host_recv_us of frame_map.csv)
     └─ sync.csv                           (identical to the one in the TRACIN folder, down to the byte)
 ```
 

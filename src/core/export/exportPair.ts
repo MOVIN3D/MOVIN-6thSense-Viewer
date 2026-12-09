@@ -2,6 +2,7 @@
 // so the result opens in this viewer like any other take. Video is copied without re-encoding; because a
 // cut can only start at a keyframe, a video file may begin a few frames before the take proper. The index
 // files (slots.idx for TRACIN, frame_map.csv for EGO) say which frames belong to the take.
+import { GloveTake } from '../glove/take';
 import { EgoTake } from '../ego/take';
 import { ByteSource } from '../io';
 import { VideoIndex, keyframeBefore } from '../media/mp4';
@@ -230,6 +231,9 @@ export async function exportEgo(take: EgoTake, files: Map<string, File>, range: 
     const f = files.get(name);
     if (f) await writeFile(out, name, new Uint8Array(await f.arrayBuffer()));
   }
+  // Glove streams are timed by the host clock, as the rows of frame_map.csv are, so they stay in step with
+  // the pictures when copied whole. Packets outside the part exported are still in them.
+  for (const name of GloveTake.fileNames(files)) await writeFile(out, name, new Uint8Array(await files.get(name)!.arrayBuffer()));
   return written;
 }
 

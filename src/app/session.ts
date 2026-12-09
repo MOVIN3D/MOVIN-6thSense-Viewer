@@ -1,6 +1,7 @@
 // Session state outside React: sources, transport, the pair link and manual alignment (PLAN 3.6).
 import { AlignmentRecord, Anchor, PairLink, Pick, Solution, TimeBases, describeOffset, invertedAnchors, parseRecord, solve } from '../core/align/align';
 import { EgoTake } from '../core/ego/take';
+import { GloveTake } from '../core/glove/take';
 import { exportAlignedPair, exportEgo, exportTracin, pairRange } from '../core/export/exportPair';
 import { DirSink } from '../core/export/write';
 import { StereoRig, rigFromCalibration } from '../core/hands/geometry';
@@ -32,6 +33,8 @@ export class Session {
   tracinVideo: VideoIndex | null = null;
   tracinDecoder: FrameDecoder | null = null;
   ego: EgoTake | null = null;
+  /** glove streams recorded with the EGO take, null when it has none */
+  glove: GloveTake | null = null;
   egoDecoder: FrameDecoder | null = null;
   private egoColor: VideoColorSpaceInit | undefined;
 
@@ -102,7 +105,7 @@ export class Session {
     if (mine !== this.openRequest) { pt?.decoder?.close(); pe?.decoder?.close(); return; } // a later request took over
     this.closeTracin(); this.closeEgo();
     this.tracin = pt?.take ?? null; this.tracinFiles = pt?.files ?? null; this.tracinVideo = pt?.video ?? null; this.tracinDecoder = pt?.decoder ?? null;
-    this.ego = pe?.take ?? null; this.egoFiles = pe?.files ?? null; this.egoColor = pe?.color; this.rig = pe?.rig ?? null; this.egoDecoder = pe?.decoder ?? null;
+    this.ego = pe?.take ?? null; this.egoFiles = pe?.files ?? null; this.egoColor = pe?.color; this.rig = pe?.rig ?? null; this.egoDecoder = pe?.decoder ?? null; this.glove = pe?.glove ?? null;
     this.errors = errors;
     this.afterOpen();
   }
@@ -145,7 +148,22 @@ export class Session {
     let decoder: FrameDecoder | null = null;
     if (await FrameDecoder.supported(take.segments[0].index)) decoder = new FrameDecoder(take.segments, color);
     else errors.push(`This PC cannot decode the EGO video codec (${take.segments[0].index.codec}).`);
-    return { take, files, color, rig: rigFromCalibration(take.calibration), decoder };
+    // Glove packets carry the host's clock, as frame_map.csv does for the pictures. Without frame_map.csv the
+    // start time in metadata.json stands in for it, as in 6thSense's own replay.
+    let glove: GloveTake | null = null;
+    if (GloveTake.has(files)) {
+      const start = Date.parse(take.metadata?.start_time ?? '');
+      const epochUs = take.timeBasis === 'frame_map' ? take.hostEpochUs : (start + 1000 * Number(take.metadata?.startup_s ?? 0)) * 1000;
+      if (!Number.isFinite(epochUs)) take.warnings.push('Glove files are there, but the take has neither frame_map.csv nor a start time to place them by.');
+      else {
+        status(`EGO ${name}: reading gloves`);
+        const g = new GloveTake();
+        await g.open(files, epochUs, (f) => status(`EGO ${name}: gloves ${(f * 100).toFixed(0)}%`));
+        for (const m of g.warnings) take.warnings.push(`glove: ${m}`);
+        if (g.hands.left || g.hands.right) glove = g;
+      }
+    }
+    return { take, files, color, rig: rigFromCalibration(take.calibration), decoder, glove };
   }
 
   private afterOpen() {
@@ -210,7 +228,7 @@ export class Session {
   /** Close one side (used when the selected entry has no take of that kind). */
   drop(kind: 'tracin' | 'ego') { if (kind === 'tracin') { this.closeTracin(); this.tracinFiles = null; } else { this.closeEgo(); this.egoFiles = null; } this.afterOpen(); }
   closeTracin() { this.pause(); this.tracinDecoder?.close(); this.tracinDecoder = null; this.tracinVideo = null; this.tracin = null; }
-  closeEgo() { this.pause(); this.stopHands(); this.egoDecoder?.close(); this.egoDecoder = null; this.ego = null; this.rig = null; this.hands = null; }
+  closeEgo() { this.pause(); this.stopHands(); this.egoDecoder?.close(); this.egoDecoder = null; this.ego = null; this.glove = null; this.rig = null; this.hands = null; }
 
   // ---- hands ----
 

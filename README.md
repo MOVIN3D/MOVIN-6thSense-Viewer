@@ -42,6 +42,7 @@ There is one sign rule: `t_TRACIN = scale × t_EGO + offsetSec`. A positive offs
 
 - **TRACIN** (top): the 3D view. *EGO view* sits behind the EGO camera and follows the head; *Free view* orbits with the mouse. The TRACIN video sits in the top right corner of the 3D view with the motion drawn on it; click it to enlarge. The switches in the title bar turn the skeleton, contour and keypoints on the video, and the character, point cloud and EGO camera in 3D, on and off.
 - **EGO** (bottom): the left and right eye pictures side by side.
+- **Glove** (bottom right, only when the EGO folder holds `glove_left.bin` / `glove_right.bin`): the pressure of the 6thSense gloves at the EGO frame on screen, both hands from the palm side, one dot per pressure cell. Colours are counts above the unloaded glove; the title shows the highest count on each hand.
 - **Motion** (right): says whether the TRACIN folder holds the online motion (`motion.bin.zst`, worked out while recording) and an offline motion (`motion_offline.bin.zst`, worked out again afterwards). When there is an offline motion, **Show offline next to online** splits the TRACIN panel into two 3D views, Online and Offline, each with the TRACIN video and its own motion drawn on it. The two views move together. The rule for the offline file is section 7.5 of [docs/ALIGNED_EXPORT_SPEC.md](docs/ALIGNED_EXPORT_SPEC.md); `tools/mark_offline_motion.py` checks a file against its take and marks it.
 
 ## Hands (polishing TRACIN fingers with EGO hand tracking)

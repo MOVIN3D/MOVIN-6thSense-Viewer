@@ -65,6 +65,14 @@ html, body, #root { height: 100%; margin: 0; overflow: hidden; }
 .side { min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; scrollbar-gutter: stable; }
 .quad > .panel { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .quad > .panel.ego:not(:only-child) { flex: 0 0 40%; }
+/* EGO pictures and the gloves recorded with them, side by side */
+.quad > .ego-row { display: flex; gap: 10px; flex: 1; min-height: 0; min-width: 0; }
+.quad > .ego-row:not(:only-child) { flex: 0 0 40%; }
+.ego-row > .panel { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; gap: 0; padding: 0; }
+.ego-row > .panel.glove { flex: 0 0 30%; }
+.glove-hands { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 1px; background: var(--border); }
+.glove-hand { position: relative; container-type: size; display: grid; place-items: center; padding: 6px; background: #0c0d10; }
+.glove-hand canvas { display: block; width: auto; height: min(100cqh, calc(100cqw / var(--hand-aspect))); }
 .panel-title { display: flex; flex: none; align-items: center; min-width: 0; }
 .scene-views { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; background: var(--border); }
 .scene-views.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }

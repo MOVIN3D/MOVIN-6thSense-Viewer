@@ -10,6 +10,7 @@ import { FolderFiles, groupByFolder } from '../core/io';
 import { PairEntry, TakeRef, isAlignedExport, pairTakes, timeFromName } from '../core/pairing';
 import { FLAGS, presenceCounts } from '../core/tracin/take';
 import { AlignPanel } from './AlignPanel';
+import { GlovePanel } from './GlovePanel';
 import { HandsPanel } from './HandsPanel';
 import { MotionPanel } from './MotionPanel';
 import { Notices } from './Notices';
@@ -201,7 +202,7 @@ export function App() {
       }
       for (const url of urls) {
         const files: FolderFiles = new Map(), grab = grabInto(url, files);
-        for (const n of ['metadata.json', 'calibration.json', 'frame_map.csv', 'encode_gaps.json']) await grab(n);
+        for (const n of ['metadata.json', 'calibration.json', 'frame_map.csv', 'encode_gaps.json', ...['left', 'right'].flatMap((h) => [`glove_${h}.bin`, `glove_${h}.timing.csv`, `glove_${h}.anchors.csv`])]) await grab(n);
         for (let k = 0; k < 500; k++) if (!(await grab(`video_live_${String(k).padStart(4, '0')}.mp4`))) break;
         folders.set(lastTwo(url), files);
       }
@@ -287,6 +288,10 @@ export function App() {
       </Button>
     );
   };
+  const G = session.glove;
+  const egoPanel = E && <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
+    tools={<LayerToggle label="Rotate 180°" checked={rotate} onChange={toggleRotate} />} />;
+  const gloveRow = E ? (G ? (['left', 'right'] as const).map((h) => (G.hands[h] ? `${h === 'left' ? 'L' : 'R'} ${G.hands[h]!.count} packets · ${G.hands[h]!.hz.toFixed(0)} Hz` : null)).filter(Boolean).join(' · ') : 'None') : '–';
   const toggleLayer = (layer: keyof typeof layers) => setLayers((previous) => ({ ...previous, [layer]: !previous[layer] }));
   const openFolder = () => pick.current?.click();
   const hasRecording = !!(T || E);
@@ -406,8 +411,9 @@ export function App() {
                   </div>
                   <TracinPictures session={session} slot={v.slot} sample={v.sample} layers={layers} size={`${pictureBig}${split}${width / scale}`} targets={[{ which: 'online', canvas: pictureOnline }, { which: 'offline', canvas: split ? pictureOffline : null }]} />
                 </Card>}
-                {E && <EgoStereo session={session} frame={v.egoFrame} rotate={rotate} onDrawn={onEgoDrawn} hands={showHands && v.egoFrame >= 0 ? session.hands?.frames[v.egoFrame] ?? null : null} slot={v.slot} takeFingers={takeFingers}
-                  tools={<LayerToggle label="Rotate 180°" checked={rotate} onChange={toggleRotate} />} />}
+                {E && !G && egoPanel}
+                {/* gloves recorded with the EGO take: their pressure sits beside its pictures */}
+                {E && G && <div className="ego-row">{egoPanel}<GlovePanel session={session} frame={v.egoFrame} /></div>}
                 {!E && cur?.ego && <Card size="sm" className="panel video ego" aria-busy="true"><CardHeader className="panel-title"><CardTitle><h2>EGO stereo</h2></CardTitle></CardHeader></Card>}
               </section>
               <aside ref={inspectorRef} className="side" aria-labelledby="inspector-title">
@@ -438,6 +444,7 @@ export function App() {
                         <tr><th scope="row">Length</th><td>{E ? `${E.frameCount} frames · ${E.duration.toFixed(2)} s` : '–'}</td></tr>
                         <tr><th scope="row">Frame rate</th><td>{E ? `${(1 / E.period).toFixed(2)} fps` : '–'}</td></tr>
                         <tr><th scope="row">Missing</th><td className={egoMissing ? 'warn' : ''}>{E ? `Frames ${egoMissing ?? '–'}${E.metadata?.truncated ? ' · truncated' : ''}` : '–'}</td></tr>
+                        <tr><th scope="row">Gloves</th><td>{gloveRow}</td></tr>
                       </tbody></table>
                     </CardContent>
                   </Card>}
